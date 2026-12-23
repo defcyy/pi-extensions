@@ -1,6 +1,8 @@
-# pi-github-skills
+# GitHub Skills
 
 Loads GitHub Copilot repository skills from `.github/skills` into Pi. Copilot and Pi both use the [Agent Skills](https://agentskills.io/specification) layout: a folder with a `SKILL.md` that has `name` and `description` frontmatter. So existing Copilot skills work unchanged, including as `/skill:<name>` commands.
+
+[Package overview and installation](../../README.md#install)
 
 ## Discovery
 

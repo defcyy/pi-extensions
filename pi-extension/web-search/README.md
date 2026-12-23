@@ -1,21 +1,8 @@
-# pi-web-search
+# Web Search
 
 A compact web-access extension for everyday development research, keyless by default. It provides DuckDuckGo web search, GitHub repository and issue/PR search, and readable page fetching.
 
-## Install
-
-```bash
-pi install git:github.com/defcyy/pi-extensions
-```
-
-For local development:
-
-```bash
-pnpm install
-pi -e ./pi-extension/web-search/index.ts
-```
-
-Pi extensions run with your user permissions. Review the source before installation.
+[Package overview and installation](../../README.md#install)
 
 ## Configuration
 

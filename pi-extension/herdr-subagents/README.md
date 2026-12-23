@@ -1,25 +1,17 @@
-# pi-extensions
+# Herdr Subagents
 
-This package includes [Herdr Subagents](#herdr-subagents), [Web Search](../web-search/README.md), and [GitHub Skills](../github-skills/README.md).
-
-## Herdr Subagents
+[Package overview and installation](../../README.md#install)
 
 Mention existing Pi sessions, open persistent user-managed agents, or run up to four fresh, one-shot Pi workers in dedicated **background tabs in the parent’s Herdr App space**. Each worker tab and saved Pi session share a short descriptive name, for example `Review API · a3f2e810`.
 
-### Requirements
+## Requirements
 
 - [Herdr App](https://herdr.dev) and its `herdr-app` and `hc` CLIs on `PATH`. Use versions with `tab.new` background launch, Core sender tags, and Pi OSC 7501 status support. Tested with Herdr App 0.1.21, Core 0.1.23, and Pi 1.11.0.
 - Run the parent Pi **inside a local Herdr App tab**. Legacy Herdr TUI, standalone Core, and remote spaces are not supported.
 - Leave Herdr Core `notes` enabled (the default). Core’s `<hc from="…">` envelope is required to attribute reports. No `hc --force` is used.
 - Pi must be available to the app’s terminal launcher. If the parent is under Fence, workers use the bundled Fence-aware launcher; there is no unfenced fallback.
 
-```bash
-pi install git:github.com/defcyy/pi-extensions
-# Or, from this repo:
-pi -e ./pi-extension/herdr-subagents/index.ts
-```
-
-### Collaborate with persistent Pi sessions
+## Collaborate with persistent Pi sessions
 
 Load this extension in each interactive Pi session (`/reload` after updating). Type `@` in a normal prompt and select a **Pi** entry alongside file suggestions. Only compatible peers in your local space appear. A selection inserts a readable reference such as `@[API Review](pi:t2c:123456abcdef)`. Select it again after the peer reloads or changes sessions.
 
@@ -33,7 +25,7 @@ New peers require confirmation and inherit the current working directory, provid
 
 Replies arrive automatically for the assigned turn only. A new prompt in the recipient can cancel forwarding. Busy or blocked peers are not queued or interrupted. If delivery is `unknown`, check the tab before sending anything else. Keep Core notes enabled. Only use this with trusted local sessions: peers can act with their own Pi tools and permissions.
 
-### Delegate to a one-shot worker
+## Delegate to a one-shot worker
 
 ```ts
 herdr_subagent({
@@ -48,7 +40,7 @@ Workers use the parent’s model and Pi agent directory. `cwd` defaults to the p
 
 Results arrive automatically. Continue independent work or end the turn after dispatch; do not poll. Final answers are forwarded through `hc`. Reports that arrive close together or during the same busy parent run are grouped into one Pi follow-up. Blockers can be queued sooner. Successful reports include up to 2,000 characters, with the saved session path when clipped. Work in progress and elapsed waits do not generate model messages. Workers can use `report_to_parent` for a blocker or to propose independent work, but cannot spawn another worker through this extension.
 
-### Inspect or manage workers
+## Inspect or manage workers
 
 `herdr_subagent_control` supports `list`, `focus`, `interrupt`, `detach`, and `close`. Except for `list`, supply the `jobId` from dispatch. `detach` stops supervision but leaves the tab running. `close` targets only the original worker pane, never other panes added to the tab.
 
