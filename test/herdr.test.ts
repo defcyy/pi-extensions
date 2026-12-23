@@ -1,192 +1,130 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import {
-  runHerdr,
-  splitPane,
-  startPiAgent,
-} from "../pi-extension/herdr-subagents/herdr.ts";
+import { CoreNothingTyped, coreRejectedBeforeTyping, createHerdr, type Run } from "../pi-extension/herdr-subagents/herdr.ts";
 
-interface FakeHerdr {
-  dir: string;
-  setMode(mode: string): void;
-  cleanup(): void;
-}
+const worker = { space: "sp-owner", tab: "tb-worker", terminal: "t2c", name: "Review · abcdef00", key: "synthetic" };
 
-function useFakeHerdr(): FakeHerdr {
-  const dir = mkdtempSync(join(tmpdir(), "fake-herdr-"));
-  const executable = join(dir, "herdr");
-  writeFileSync(
-    executable,
-    `#!/bin/sh
-case "$FAKE_HERDR_MODE" in
-  matching-agent)
-    printf '%s\n' '{"result":{"agent":{"name":"worker","agent_status":"idle","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1"}}}'
-    ;;
-  shell-starting-once)
-    attempts=0
-    if [ -f "$FAKE_ATTEMPTS_FILE" ]; then attempts=$(cat "$FAKE_ATTEMPTS_FILE"); fi
-    attempts=$((attempts + 1))
-    printf '%s' "$attempts" > "$FAKE_ATTEMPTS_FILE"
-    if [ "$attempts" -eq 1 ]; then
-      printf '%s\n' '{"error":{"code":"pane_not_available","message":"agent target pane w1:p2 is not an available shell"}}' >&2
-      exit 1
-    fi
-    printf '%s\n' '{"result":{"agent":{"name":"worker","agent_status":"idle","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1"}}}'
-    ;;
-  wrong-pane)
-    printf '%s\n' '{"result":{"agent":{"name":"worker","agent_status":"idle","pane_id":"w1:p9","tab_id":"w1:t1","workspace_id":"w1"}}}'
-    ;;
-  wrong-name)
-    printf '%s\n' '{"result":{"agent":{"name":"other","agent_status":"idle","pane_id":"w1:p2","tab_id":"w1:t1","workspace_id":"w1"}}}'
-    ;;
-  sleep)
-    exec sleep 10
-    ;;
-  side-effect)
-    touch "$FAKE_SIDE_EFFECT"
-    printf '%s\n' '{"result":{}}'
-    ;;
-  capture-split)
-    printf '%s\n' "$@" > "$FAKE_ARGS_FILE"
-    printf '%s\n' '{"result":{"pane":{"pane_id":"w1:p3","tab_id":"w1:t1","workspace_id":"w1"}}}'
-    ;;
-  *)
-    printf '%s\n' '{"result":{}}'
-    ;;
-esac
-`,
-  );
-  chmodSync(executable, 0o755);
-
-  const previousPath = process.env.PATH;
-  const previousMode = process.env.FAKE_HERDR_MODE;
-  process.env.PATH = `${dir}:${previousPath ?? ""}`;
-
-  return {
-    dir,
-    setMode(mode: string) {
-      process.env.FAKE_HERDR_MODE = mode;
-    },
-    cleanup() {
-      if (previousPath === undefined) delete process.env.PATH;
-      else process.env.PATH = previousPath;
-      if (previousMode === undefined) delete process.env.FAKE_HERDR_MODE;
-      else process.env.FAKE_HERDR_MODE = previousMode;
-      delete process.env.FAKE_SIDE_EFFECT;
-      delete process.env.FAKE_ARGS_FILE;
-      delete process.env.FAKE_ATTEMPTS_FILE;
-      rmSync(dir, { recursive: true, force: true });
-    },
+function fixture() {
+  const workerTab = { id: worker.tab, name: worker.name, active: false, terminals: [{ terminal: worker.terminal, pane: "p-owned" }] };
+  const spaces = [
+    { id: "sp-unrelated", machine: null, tabs: [{ id: "tb-seen", active: true, terminals: [{ terminal: "t9", pane: "p9" }] }] },
+    { id: worker.space, machine: null, tabs: [workerTab, { id: "tb-parent", active: true, terminals: [{ terminal: "t2b", pane: "p-parent" }] }] },
+  ];
+  const terminal = { address: worker.terminal, argv: ["env", `PI_HERDR_KEY=${worker.key}`, "pi"], state: "live", status: { app: "pi", state: "idle" }, turn: 0 };
+  const calls: [string, string[]][] = [];
+  const run: Run = async (bin, args) => {
+    calls.push([bin, args]);
+    if (bin === "herdr-app" && args[0] === "ls") return { spaces };
+    if (bin === "herdr-app" && args[1] === "tab.new") return { space: worker.space, tab: worker.tab, terminal: worker.terminal };
+    if (bin === "herdr-app" && args[1] === "pane.close") return { ok: true };
+    if (bin === "hc" && args[0] === "get") return terminal;
+    throw new Error("Unexpected command in fixture");
   };
+  return { herdr: createHerdr(run), calls, terminal, workerTab };
 }
 
-function startWorker() {
-  return startPiAgent({ name: "worker", paneId: "w1:p2", options: { timeoutMs: 1_000 } });
-}
-
-test("startPiAgent returns an agent with the requested identity", async () => {
-  const fake = useFakeHerdr();
-  try {
-    fake.setMode("matching-agent");
-    const worker = await startWorker();
-    assert.equal(worker.name, "worker");
-    assert.equal(worker.pane_id, "w1:p2");
-  } finally {
-    fake.cleanup();
-  }
+test("open a background tab in the caller's space, never the focused space", async () => {
+  const { herdr, calls } = fixture();
+  const space = await herdr.parentSpace("t2b");
+  const argv = ["pi", "--name", `A title with ' " and $`];
+  assert.deepEqual(await herdr.open(space, worker.name, "/cwd with spaces", argv, worker.key), worker);
+  const [bin, args] = calls[1];
+  assert.equal(bin, "herdr-app");
+  assert.deepEqual(args.slice(0, 2), ["do", "tab.new"]);
+  assert.deepEqual(JSON.parse(args[2]), { space: worker.space, name: worker.name, folder: "/cwd with spaces", argv, focus: false });
+  await assert.rejects(herdr.parentSpace("t0"), /local Herdr App tab/);
 });
 
-test("startPiAgent retries while a newly split pane shell is still starting", async () => {
-  const fake = useFakeHerdr();
-  const attemptsFile = join(fake.dir, "attempts");
-  try {
-    fake.setMode("shell-starting-once");
-    process.env.FAKE_ATTEMPTS_FILE = attemptsFile;
+test("automatic cleanup never uses tab.close and retains focused or modified tabs", async () => {
+  const { herdr, calls, workerTab, terminal } = fixture();
+  terminal.turn = 1;
+  workerTab.active = true;
+  assert.equal(await herdr.close(worker, true), false);
+  workerTab.active = false;
+  workerTab.terminals.push({ terminal: "t3", pane: "p-user" });
+  assert.equal(await herdr.close(worker, true), false);
+  workerTab.terminals.pop();
+  workerTab.name = "Renamed by user";
+  assert.equal(await herdr.close(worker, true), false);
+  workerTab.name = worker.name;
+  terminal.status.state = "working";
+  assert.equal(await herdr.close(worker, true), false);
+  assert.equal(calls.some(([, args]) => args[0] === "do"), false);
+  terminal.status.state = "done";
+  terminal.turn = 2;
+  assert.equal(await herdr.close(worker, true), false);
+  terminal.turn = 1;
+  assert.equal(await herdr.close(worker, true), true);
+  assert.deepEqual(calls.at(-1), ["herdr-app", ["do", "pane.close", '{"pane":"p-owned"}']]);
+});
 
-    let wrappedAttempts = 0;
-    const worker = await startPiAgent({
-      name: "worker",
-      paneId: "w1:p2",
-      options: { timeoutMs: 1_000 },
-      async runAttempt(attempt) {
-        wrappedAttempts++;
-        return await attempt();
-      },
+test("a terminal with changed launch identity cannot be controlled", async () => {
+  const { herdr, calls, terminal } = fixture();
+  terminal.argv = ["pi"];
+  await assert.rejects(herdr.close(worker, false), /no longer matches/);
+  await assert.rejects(herdr.interrupt(worker), /no longer matches/);
+  await assert.rejects(herdr.focus(worker), /no longer matches/);
+  assert.ok(calls.every(([, args]) => args[0] === "get"));
+});
+
+test("native reports are not submitted into a shell or forced through a prompt", async () => {
+  const calls: string[][] = [];
+  let status: unknown = null;
+  const herdr = createHerdr(async (_bin, args) => {
+    calls.push(args);
+    return args[0] === "get" ? { address: "t2c", state: "live", status } : { started: false };
+  });
+  const signal = new AbortController().signal;
+  await assert.rejects(herdr.send("t2c", "report", signal), /no longer running Pi/);
+  assert.equal(calls.length, 1);
+  status = { app: "pi", state: "working" };
+  await herdr.send("t2c", "report", signal);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "t2c", "report"]);
+  await herdr.send("t2c", "task", signal, true);
+  assert.deepEqual(calls.at(-1), ["send", "--json", "--if", "idle", "t2c", "task"]);
+});
+
+test("a report waits for the parent and retries once only when Core confirms nothing was typed", async () => {
+  const rejection = JSON.stringify({ error: { kind: "unavailable", hint: "nothing was typed; check hc read t2c, then retry" } });
+  assert.ok(coreRejectedBeforeTyping(5, rejection, "t2c"));
+  assert.equal(coreRejectedBeforeTyping(5, rejection, "t2x"), false);
+  assert.equal(coreRejectedBeforeTyping(5, JSON.stringify({ error: { kind: "unavailable" } }), "t2c"), false);
+  assert.equal(coreRejectedBeforeTyping("ETIMEDOUT", rejection, "t2c"), false);
+  const signal = new AbortController().signal;
+  for (const mode of ["confirmed", "ambiguous", "revoked", "still unavailable", "blocked"] as const) {
+    const calls: string[] = [];
+    let revoked = false;
+    let sends = 0;
+    const herdr = createHerdr(async (_bin, [cmd]) => {
+      calls.push(cmd);
+      if (cmd === "get") return { address: "t2c", state: "live", status: { app: "pi", state: "working" } };
+      if (cmd === "wait") {
+        revoked = mode === "revoked";
+        return { terminal: "t2c", ended: true, status: mode === "blocked" ? "blocked" : "done" };
+      }
+      if (++sends === 2 && mode !== "still unavailable") return { started: false };
+      throw mode === "ambiguous" ? new Error("timed out") : new CoreNothingTyped("nothing typed");
     });
-
-    assert.equal(worker.name, "worker");
-    assert.equal(readFileSync(attemptsFile, "utf8"), "2");
-    assert.equal(wrappedAttempts, 2);
-  } finally {
-    fake.cleanup();
+    const result = herdr.send("t2c", "report", signal, false, () => !revoked);
+    if (["ambiguous", "still unavailable", "blocked"].includes(mode)) await assert.rejects(result);
+    else await result;
+    assert.deepEqual(calls, mode === "ambiguous" ? ["get", "send"] : mode === "blocked" || mode === "revoked" ?
+      ["get", "send", "wait"] : ["get", "send", "wait", "get", "send"]);
   }
 });
 
-test("startPiAgent rejects a different pane or agent name", async () => {
-  const fake = useFakeHerdr();
-  try {
-    fake.setMode("wrong-pane");
-    await assert.rejects(startWorker, /expected pane_id "w1:p2" and name "worker"/);
-
-    fake.setMode("wrong-name");
-    await assert.rejects(startWorker, /expected pane_id "w1:p2" and name "worker"/);
-  } finally {
-    fake.cleanup();
-  }
-});
-
-test("splitPane forwards the worker environment without shell interpolation", async () => {
-  const fake = useFakeHerdr();
-  const argsFile = join(fake.dir, "args");
-  try {
-    fake.setMode("capture-split");
-    process.env.FAKE_ARGS_FILE = argsFile;
-    const pane = await splitPane({
-      parentPaneId: "w1:p1",
-      direction: "right",
-      cwd: "/repo",
-      env: { PI_HERDR_SUBAGENT: "1", PATH: "/fenced-bin:/usr/bin" },
-    });
-
-    assert.equal(pane.pane_id, "w1:p3");
-    assert.deepEqual(readFileSync(argsFile, "utf8").trim().split("\n").slice(-4), [
-      "--env",
-      "PI_HERDR_SUBAGENT=1",
-      "--env",
-      "PATH=/fenced-bin:/usr/bin",
-    ]);
-  } finally {
-    fake.cleanup();
-  }
-});
-
-test("runHerdr terminates commands that exceed their timeout", async () => {
-  const fake = useFakeHerdr();
-  try {
-    fake.setMode("sleep");
-    const startedAt = Date.now();
-    await assert.rejects(() => runHerdr(["anything"], { timeoutMs: 25 }), /timed out/);
-    assert.ok(Date.now() - startedAt < 2_000);
-  } finally {
-    fake.cleanup();
-  }
-});
-
-test("runHerdr does not start a command when already aborted", async () => {
-  const fake = useFakeHerdr();
-  const sideEffect = join(fake.dir, "should-not-exist");
-  try {
-    fake.setMode("side-effect");
-    process.env.FAKE_SIDE_EFFECT = sideEffect;
-    const controller = new AbortController();
-    controller.abort();
-
-    await assert.rejects(() => runHerdr(["anything"], { signal: controller.signal }), /aborted/);
-    assert.equal(existsSync(sideEffect), false);
-  } finally {
-    fake.cleanup();
-  }
+test("working check-ins beyond 90 seconds do not consume a report retry", async () => {
+  let waits = 0, sends = 0;
+  const herdr = createHerdr(async (_bin, [cmd]) => {
+    if (cmd === "get") return { address: "t2c", state: "live", status: { app: "pi" } };
+    if (cmd === "wait") {
+      if (++waits <= 3) return { terminal: "t2c", reason: "timeout", status: "working" };
+      return { terminal: "t2c", reason: "status", status: "done" };
+    }
+    if (++sends === 1) throw new CoreNothingTyped();
+    return { started: false };
+  });
+  await herdr.send("t2c", "report", new AbortController().signal);
+  assert.equal(waits, 4);
+  assert.equal(sends, 2);
 });

@@ -1,142 +1,43 @@
 # pi-extensions
 
-This package includes:
-
-- [Herdr Subagents](#herdr-subagents) — asynchronous one-shot Pi workers in [Herdr](https://herdr.dev).
-- [Web Search](../web-search/README.md) — focused DuckDuckGo, GitHub, and URL-fetching tools for development research.
-- [GitHub Skills](../github-skills/README.md) — discover project `.github/skills` resources.
-- [Project Refine](../project-refine/README.md) — one agent workflow to collect project guidance/session evidence, propose refinements in chat, then wait for review (Pi >=1.3.0 <2).
+This package includes [Herdr Subagents](#herdr-subagents), [Web Search](../web-search/README.md), and [GitHub Skills](../github-skills/README.md).
 
 ## Herdr Subagents
 
-The extension lets the main Pi agent send substantial independent work to fresh background workers. Workers never reuse an existing agent or session, cannot create subagents, and are closed after successful completion. Results are delivered back to the main session automatically.
+Run up to four fresh, one-shot Pi workers in dedicated **background tabs in the parent’s Herdr App space**. Each worker tab and saved Pi session share a short descriptive name, for example `Review API · a3f2e810`.
 
 ### Requirements
 
-- Pi 0.85 or newer
-- Herdr with agent and pane commands
-- Pi running inside Herdr (`HERDR_ENV=1`)
-- Fence on `PATH` when a fenced parent creates workers
-
-## Install
+- [Herdr App](https://herdr.dev) and its `herdr-app` and `hc` CLIs on `PATH`. Use versions with `tab.new` background launch, Core sender tags, and Pi OSC 7501 status support. Tested with Herdr App 0.1.21, Core 0.1.23, and Pi 1.11.0.
+- Run the parent Pi **inside a local Herdr App tab**. Legacy Herdr TUI, standalone Core, and remote spaces are not supported.
+- Leave Herdr Core `notes` enabled (the default). Core’s `<hc from="…">` envelope is required to attribute reports. No `hc --force` is used.
+- Pi must be available to the app’s terminal launcher. If the parent is under Fence, workers use the bundled Fence-aware launcher; there is no unfenced fallback.
 
 ```bash
 pi install git:github.com/defcyy/pi-extensions
+# Or, from this repo:
+pi -e ./pi-extension/herdr-subagents/index.ts
 ```
 
-Then restart Pi inside Herdr. For project-local installation:
-
-```bash
-pi install -l git:github.com/defcyy/pi-extensions
-```
-
-For local development:
-
-```bash
-pnpm install
-pi -e .
-```
-
-Pi packages execute code with your user permissions. Review the source before installation.
-
-### Usage
-
-Start a worker only when useful work can happen in parallel:
+### Delegate
 
 ```ts
 herdr_subagent({
-  task: "Review the authentication flow and report correctness risks",
-  parallelReason: "The main agent will implement the independent CLI changes concurrently",
-});
+  name: "Review API",
+  task: "Review the new pagination API for compatibility. Do not edit files.",
+  parallelReason: "I will add pagination regression tests while the review runs.",
+  tools: "read,grep,find"
+})
 ```
 
-The call returns immediately. Completion is delivered later as a steer message; do not poll for it.
+Workers use the parent’s model and Pi agent directory. `cwd` defaults to the parent’s working directory and `thinking` inherits the parent’s level unless overridden. `tools` is an optional comma-separated allowlist; the worker’s report tool is kept available. Workers share the requested working tree, so parallel writers should touch disjoint files or use separately prepared worktrees.
 
-Do not delegate sequential steps, small tasks, or work requiring frequent coordination. Run those directly in the main agent.
+Results arrive automatically. Continue independent work or end the turn after dispatch; do not poll. Final answers are forwarded through `hc`. Reports that arrive close together or during the same busy parent run are grouped into one Pi follow-up. Blockers can be queued sooner. Successful reports include up to 2,000 characters, with the saved session path when clipped. Work in progress and elapsed waits do not generate model messages. Workers can use `report_to_parent` for a blocker or to propose independent work, but cannot spawn another worker through this extension.
 
-### One-shot lifecycle
+### Inspect or manage workers
 
-1. The main extension reserves one of four job slots.
-2. It creates a fresh Herdr pane marked with `PI_HERDR_SUBAGENT=1`.
-3. It starts a fresh Pi process with the parent session's active model and sends one self-contained task.
-4. It supervises the worker and extracts only its new assistant output.
-5. It closes the successful worker pane and delivers the result.
+`herdr_subagent_control` supports `list`, `focus`, `interrupt`, `detach`, and `close`. Except for `list`, supply the `jobId` from dispatch. `detach` stops supervision but leaves the tab running. `close` targets only the original worker pane, never other panes added to the tab.
 
-There is no target selection, agent reuse, persistent worker, or session resume API. This avoids stale context and prevents an existing main-agent process from being treated as a restricted worker.
+Successful workers are cleaned up after the report batch is submitted, provided the original tab is inactive, still matches, and has completed only the assigned turn. Submitting your own prompt in a worker tab takes it out of automatic supervision. Active, renamed, split, blocked or failed tabs can be retained for inspection. Named Pi sessions remain after the tab closes. Parent reload, exit and session changes revoke outstanding assignments and leave existing tabs alone; jobs are not adopted on restart. An ambiguous send is never retried. If Core confirms it typed nothing, a worker can wait through long parent turns and retry its report once. Check the named worker session if a report never arrives.
 
-Additional concurrent workers split inside the existing worker area so the main pane is not repeatedly shrunk.
-
-### Child-to-parent handover
-
-A worker exposes one extension tool:
-
-```ts
-caller_ping({
-  task: "Inspect the database migration ordering",
-  reason: "This investigation is independent and can run while the parent continues implementation",
-  context: "Relevant migrations are under db/migrations; report ordering conflicts only",
-});
-```
-
-`caller_ping` does **not** create an agent. It writes a job-scoped handover, ends the one-shot worker, and notifies the main agent. The main agent then decides whether the proposed task genuinely warrants another parallel worker. Any new worker still counts against the global four-job limit.
-
-Workers receive explicit boundary instructions to complete work directly and use `caller_ping` only when another independent parallel task is necessary—not for sequential work they can perform themselves.
-
-### Tools
-
-### `herdr_subagent`
-
-| Parameter | Default | Meaning |
-|---|---:|---|
-| `task` | required | Self-contained task for a fresh worker |
-| `parallelReason` | required | Useful independent work the main agent will perform concurrently |
-| `cwd` | parent cwd | Worker working directory |
-| `direction` | `auto` | `auto`, `right`, or `down` |
-| `thinking` | parent level | Thinking-level override |
-| `tools` | Pi default | Comma-separated worker tool allowlist; `caller_ping` is always added |
-| `systemPrompt` | — | Additional worker system prompt |
-| `timeoutMs` | `600000` | Initial wait threshold; supervision continues afterward |
-
-### `herdr_subagent_control`
-
-Call without arguments (or with `action: "list"`) to list active and recent jobs. Controlling a job that already finished reports its last state instead of a bare "not found". For an active job:
-
-- `focus` — focus its pane;
-- `interrupt` — send Ctrl-C while retaining supervision;
-- `detach` — stop supervision and leave the pane open;
-- `close` — close the owned pane and stop supervision.
-
-### Worker-only `caller_ping`
-
-| Parameter | Required | Meaning |
-|---|---:|---|
-| `task` | yes | Proposed self-contained parallel task |
-| `reason` | yes | Why separate parallel work is necessary |
-| `context` | no | Findings, paths, constraints, and expected output |
-
-Workers do not receive `herdr_subagent`, `herdr_subagent_control`, commands, or main-session renderers.
-
-### Fence inheritance
-
-When the parent has `FENCE_SANDBOX=1`, fresh workers start through the bundled Fence-aware `pi` launcher. It preserves Herdr lifecycle detection, prevents nested Fence startup, and fails safely when the launcher is unavailable.
-
-### Safety and limits
-
-- Only the unmarked main Pi process can create or manage workers.
-- At most four jobs may be active or provisioning.
-- Every worker is fresh, marked, one-shot, and receives no spawning capability.
-- `parallelReason` makes the parallelism decision explicit at every dispatch.
-- A worker can propose work through `caller_ping`; only the main agent can approve and launch it.
-- Agent pane, name, and Pi session identity are checked throughout execution.
-- Parallel workers share the working tree. Prefer disjoint edits or read-only tasks.
-- Parent replacement cannot receive stale results.
-- Jobs are not adopted after restart or reload.
-
-See [docs/architecture.md](docs/architecture.md) for implementation details.
-
-## Development
-
-```bash
-pnpm test
-pnpm typecheck
-```
+See [Architecture](docs/architecture.md) for routing, lifecycle, and cleanup details.

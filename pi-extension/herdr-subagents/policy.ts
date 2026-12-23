@@ -1,83 +1,69 @@
-import type { HerdrAgent, HerdrLayout } from "./herdr.ts";
+import { fileURLToPath } from "node:url";
 
-const SETTLED_AGENT_STATES = new Set(["idle", "done"]);
-export const HERDR_SUBAGENT_ENV = "PI_HERDR_SUBAGENT";
-export const HERDR_HANDOVER_FILE_ENV = "PI_HERDR_HANDOVER_FILE";
-export const HERDR_JOB_ID_ENV = "PI_HERDR_JOB_ID";
 export const MAX_CONCURRENT_JOBS = 4;
+export const MAX_TASK_CHARS = 12_000;
+export const REPORT_BUDGET = { completed: 2_000, failed: 1_000, blocked: 500, handover: 1_000 } as const;
+export type Outcome = keyof typeof REPORT_BUDGET;
+export const REPORT_TOOL = "report_to_parent";
 
-export function canDispatchJob(activeJobs: number, pendingDispatches: number): boolean {
-  return activeJobs + pendingDispatches < MAX_CONCURRENT_JOBS;
+export function terminalAddress(value: unknown): value is string {
+  return typeof value === "string" && /^t[0-9a-z]{1,32}$/.test(value);
 }
 
-export function isDelegatedWorker(
-  environment: Readonly<Record<string, string | undefined>>,
-): boolean {
-  return environment[HERDR_SUBAGENT_ENV] === "1";
+export function terminalText(text: string): string {
+  return text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
 }
 
-export function workerPaneEnvironment(params: {
-  fenced: boolean;
-  fencedBinDir: string;
-  handoverFile: string;
-  jobId: string;
-  path?: string;
-}): Record<string, string> {
-  return {
-    [HERDR_SUBAGENT_ENV]: "1",
-    [HERDR_HANDOVER_FILE_ENV]: params.handoverFile,
-    [HERDR_JOB_ID_ENV]: params.jobId,
-    ...(params.fenced ? { PATH: `${params.fencedBinDir}:${params.path ?? ""}` } : {}),
-  };
+export function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
-export function workerToolAllowlist(tools?: string): string | undefined {
-  if (tools === undefined) return undefined;
-  const names = tools.split(",").map((name) => name.trim()).filter(Boolean);
-  if (!names.includes("caller_ping")) names.push("caller_ping");
-  return names.join(",");
+export function displayName(title: string, id: string): string {
+  const label = terminalText(title.replace(/\s+/g, " ")).trim();
+  if (!label) throw new Error("name must contain a short descriptive title.");
+  return `${clip(label, 32)} · ${id}`;
 }
 
-export function canCloseOwnedPane(agent: HerdrAgent, paneId: string): boolean {
-  const settled = typeof agent.agent === "string" && SETTLED_AGENT_STATES.has(agent.agent_status);
-  return agent.pane_id === paneId && !agent.focused && settled;
+export interface Route {
+  parent: string;
+  job: string;
+  key: string;
+  lease: string;
 }
 
-export function chooseSplitDirection(
-  layout: HerdrLayout,
-  currentPaneId: string,
-): "right" | "down" {
-  const pane = layout.panes.find((candidate) => candidate.pane_id === currentPaneId);
-  const rect = pane?.rect ?? layout.area;
-  return rect.width >= 100 && rect.width >= rect.height * 1.4 ? "right" : "down";
-}
-
-export function chooseSplitParent(
-  layout: HerdrLayout,
-  mainPaneId: string,
-  ownedPaneIds: readonly string[],
-): string {
-  const livePanes = new Set(layout.panes.map((pane) => pane.pane_id));
-  for (let index = ownedPaneIds.length - 1; index >= 0; index--) {
-    if (livePanes.has(ownedPaneIds[index])) return ownedPaneIds[index];
+export function readRoute(env: NodeJS.ProcessEnv): Route | undefined {
+  const { PI_HERDR_PARENT: parent, PI_HERDR_JOB_ID: job, PI_HERDR_KEY: key, PI_HERDR_LEASE: lease } = env;
+  if (terminalAddress(parent) && job && /^[a-f0-9]{8}$/.test(job) && key && /^[a-f0-9]{32}$/.test(key) && lease) {
+    return { parent, job, key, lease };
   }
-  return mainPaneId;
 }
 
-export function completionBatchDelay(activeJobs: number): number {
-  return activeJobs > 1 ? 3_000 : 300;
+export function routeMarker(key: string): string {
+  return `PI_HERDR_KEY=${key}`;
 }
 
-export function makeTaskAgentName(task: string, id: string): string {
-  const words = task
-    .toLowerCase()
-    .match(/[a-z0-9]+/g)
-    ?.filter((word) => !["please", "the", "a", "an", "to", "for"].includes(word))
-    .slice(0, 4) ?? [];
-  let base = words.join("-").replace(/^[^a-z]+/, "");
-  if (!base) base = "pi-subagent";
-
-  const suffix = id.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 8);
-  const prefix = base.slice(0, Math.max(1, 31 - suffix.length)).replace(/-+$/, "") || "pi";
-  return `${prefix}-${suffix}`.slice(0, 32);
+export function workerArgv(options: {
+  route: Route; name: string; model: string; thinking: string; extension: string; fenced: boolean; tools?: string;
+  agentDir?: string; offline?: boolean;
+}): string[] {
+  const { route } = options;
+  const launcher = options.fenced ? fileURLToPath(new URL("./fenced-bin/pi", import.meta.url)) : "pi";
+  const args = [
+    "/usr/bin/env", "PI_HERDR_SUBAGENT=1", `PI_HERDR_PARENT=${route.parent}`,
+    `PI_HERDR_JOB_ID=${route.job}`, routeMarker(route.key), `PI_HERDR_LEASE=${route.lease}`,
+    ...(options.agentDir ? [`PI_CODING_AGENT_DIR=${options.agentDir}`] : []),
+    ...(options.offline ? ["PI_OFFLINE=1"] : []),
+    launcher, "--name", options.name, "--model", options.model, "--thinking", options.thinking,
+    "--extension", options.extension,
+    "--append-system-prompt",
+    `You are a one-shot worker. Do not delegate. Return concise findings, changes, checks and blockers. Use ${REPORT_TOOL} only to report a blocker or propose independent work to the parent.`,
+  ];
+  if (options.tools) {
+    const tools = options.tools.split(",").map((name) => name.trim()).filter(Boolean);
+    // A removal-only list is not an allowlist and can disable our report tool.
+    if (!tools.length || tools.some((name) => /^[+-]/.test(name))) throw new Error("tools must be a comma-separated allowlist.");
+    args.push("--tools", [...new Set([...tools, REPORT_TOOL])].join(","));
+  }
+  return args;
 }
