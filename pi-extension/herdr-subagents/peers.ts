@@ -3,11 +3,11 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getSupportedThinkingLevels, StringEnum } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { CoreNothingTyped, type Herdr, type Peer, type Tab } from "./herdr.ts";
 import { mentions, peerName, withPeers } from "./mentions.ts";
-import { boundedReport, encode, type Packet, type Report } from "./messaging.ts";
+import { assistantReport, boundedReport, encode, type Packet, type Report } from "./messaging.ts";
 import { MAX_TASK_CHARS, peerArgv, terminalAddress, terminalText } from "./policy.ts";
 
 const Delegate = Type.Object({
@@ -15,7 +15,7 @@ const Delegate = Type.Object({
   create: Type.Optional(Type.Object({
     name: Type.String({ minLength: 1, maxLength: 80 }),
     model: Type.Optional(Type.String({ minLength: 1, description: "Explicit user override: provider/id or unique model name" })),
-    thinking: Type.Optional(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
+    thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"], { type: "string" })),
   })),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS, description: "Only the self-contained assignment. Optional for a new idle tab." })),
 });
@@ -45,13 +45,7 @@ function answer(ctx: ExtensionContext, prompt: string, aborted: boolean): Report
   const content = user.message.content;
   const text = typeof content === "string" ? content : content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n");
   if (text !== prompt) return;
-  if (last?.type === "message" && last.message.role === "assistant") {
-    const message = last.message;
-    const result = message.content.flatMap(c => c.type === "text" ? [c.text] : []).join("\n");
-    if (message.stopReason === "stop" && result.trim()) return boundedReport("completed", result);
-    if (message.stopReason === "length") return boundedReport("failed", `Output limit reached.\n${result}`);
-  }
-  return boundedReport("failed", "No final answer; inspect the Pi tab.");
+  return assistantReport(last?.message.role === "assistant" ? last.message : undefined);
 }
 
 export function registerPeers(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv, self: string,

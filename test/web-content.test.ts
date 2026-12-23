@@ -55,7 +55,7 @@ test("unsupported MIME types can be rejected without reading a body", () => {
   for (const mime of [null, "text/plain; charset=utf-8", "application/problem+json", "application/xml"]) {
     assert.doesNotThrow(() => assertSupportedContentType(mime));
   }
-  assert.equal(normalizeFetchedContent("Application/Problem+JSON; charset=utf-8", '{"ok":true}').content, '{\n  "ok": true\n}');
+  assert.equal(normalizeFetchedContent("Application/Problem+JSON; charset=utf-8", '{ "ok": true }').content, '{"ok":true}');
   assert.match(normalizeFetchedContent("application/xhtml+xml", "<p>Readable</p>").content, /Readable/);
 });
 

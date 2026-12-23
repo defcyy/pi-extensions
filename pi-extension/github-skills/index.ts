@@ -12,17 +12,6 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** Nearest ancestor (inclusive) containing `.git` (a directory, or a file for worktrees/submodules). */
-export function findGitRoot(startDir: string): string | undefined {
-  let dir = resolve(startDir);
-  while (true) {
-    if (existsSync(join(dir, ".git"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
-
 /**
  * Existing `.github/skills` directories from `cwd` upward, nearest first.
  *
@@ -32,14 +21,12 @@ export function findGitRoot(startDir: string): string | undefined {
  * skill found when names collide.
  */
 export function findGithubSkillDirs(cwd: string): string[] {
-  const start = resolve(cwd);
-  const gitRoot = findGitRoot(start);
   const found: string[] = [];
-  let dir = start;
+  let dir = resolve(cwd);
   while (true) {
     const candidate = join(dir, GITHUB_SKILLS_DIR);
     if (isDirectory(candidate)) found.push(candidate);
-    if (dir === gitRoot) break;
+    if (existsSync(join(dir, ".git"))) break; // Directory or worktree/submodule file.
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;

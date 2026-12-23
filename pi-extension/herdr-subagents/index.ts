@@ -5,7 +5,6 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { CoreNothingTyped, createHerdr, type Herdr, type OwnedTab } from "./herdr.ts";
 import { boundedReport, encode, parseInput, type Report } from "./messaging.ts";
@@ -18,11 +17,11 @@ const Dispatch = Type.Object({
   task: Type.String({ minLength: 1, maxLength: MAX_TASK_CHARS }),
   parallelReason: Type.String({ minLength: 1, description: "Independent work you will do concurrently" }),
   cwd: Type.Optional(Type.String({ minLength: 1 })),
-  thinking: Type.Optional(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
+  thinking: Type.Optional(Type.Enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"], { type: "string" })),
   tools: Type.Optional(Type.String({ minLength: 1, description: "Comma-separated Pi tool allowlist" })),
 });
 const Control = Type.Object({
-  action: Type.Optional(StringEnum(["list", "focus", "interrupt", "detach", "close"] as const)),
+  action: Type.Optional(Type.Enum(["list", "focus", "interrupt", "detach", "close"], { type: "string" })),
   jobId: Type.Optional(Type.String({ minLength: 1 })),
 });
 
@@ -164,9 +163,8 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
           widget();
           await herdr.wait(owned, 30, signal);
         } else {
-          // The worker and parent editor can settle before Core delivers the report.
-          // A settled worker may be waiting for this parent's turn to end.
-          reportBy = busy && info.turn > 0 ? undefined : reportBy ?? Date.now() + 90_000;
+          // Core delivery can wait on parent startup or compaction outside agent_start/settled.
+          reportBy = info.turn > 0 && !ctx?.isIdle() ? undefined : reportBy ?? Date.now() + 90_000;
           if (reportBy !== undefined && Date.now() >= reportBy) throw new Error("No worker report arrived. Inspect the named session and check that Core notes are enabled.");
           await delay(1_000, undefined, { signal });
         }

@@ -7,7 +7,8 @@ export interface SearchResult {
 }
 
 const MAX_FETCH_BYTES = 1_000_000;
-const MAX_OUTPUT_CHARS = 60_000;
+export const DEFAULT_FETCH_LIMIT = 12_000;
+export const MAX_FETCH_LIMIT = 60_000;
 
 const SITE_OPERATOR = /(^|\s)site:\S+/gi;
 
@@ -156,7 +157,9 @@ function decodeHtml(value: string): string {
 
 function extractTitle(html: string): string | undefined {
   const match = html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
-  return match ? plainTextFromHtml(match[1]) || undefined : undefined;
+  if (!match) return undefined;
+  const title = clipContent(plainTextFromHtml(match[1]), 0, 200);
+  return title.truncated ? `${title.content}…` : title.content || undefined;
 }
 
 function htmlAttribute(attributes: string, name: string): string | undefined {
@@ -273,7 +276,7 @@ export function normalizeFetchedContent(contentType: string | null, body: string
   if (mime === "text/html" || mime === "application/xhtml+xml") return htmlToText(body);
   if (mime === "application/json" || mime?.endsWith("+json")) {
     try {
-      return { content: JSON.stringify(JSON.parse(body), null, 2) };
+      return { content: JSON.stringify(JSON.parse(body)) };
     } catch {
       // Keep malformed JSON as text.
     }
@@ -281,7 +284,19 @@ export function normalizeFetchedContent(contentType: string | null, body: string
   return { content: body };
 }
 
-export function clipContent(content: string): { content: string; truncated: boolean } {
-  if (content.length <= MAX_OUTPUT_CHARS) return { content, truncated: false };
-  return { content: content.slice(0, MAX_OUTPUT_CHARS), truncated: true };
+// Count Unicode code points so page boundaries never split surrogate pairs.
+export function clipContent(content: string, offset = 0, limit = DEFAULT_FETCH_LIMIT) {
+  const size = Math.min(limit, MAX_FETCH_LIMIT);
+  let index = 0;
+  let start = 0;
+  let end = 0;
+  for (const char of content) {
+    if (index === offset + size) {
+      return { content: content.slice(start, end), truncated: true, nextOffset: index };
+    }
+    end += char.length;
+    if (index < offset) start = end;
+    index++;
+  }
+  return { content: content.slice(start), truncated: false, nextOffset: undefined };
 }

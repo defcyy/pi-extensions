@@ -203,6 +203,24 @@ test("completed sessions can be reused, only the assignment travels, and replies
   assert.equal(h.sends.length, 3);
 });
 
+test("a truncated peer reply includes only visible text and never a session path", async () => {
+  const h = await fixture();
+  const { text } = await h.packet({ kind: "peer", from: token, to: h.state.self, key: "3".repeat(32), job: "12345678", text: "Review" });
+  await h.fire("before_agent_start", { messageType: "user", prompt: text });
+  h.branch.push({ type: "message", message: { role: "user", content: text } },
+    { type: "message", message: { role: "assistant", stopReason: "length", content: [
+      { type: "thinking", thinking: "private" }, { type: "text", text: "partial findings" },
+    ] } });
+  await h.fire("agent_settled");
+  await delay(0);
+  const report = parseInput(`<hc from="t1">${h.sends[0].at(-1)}</hc>`)!.packet;
+  assert.equal(report?.kind, "report");
+  assert.equal(report.outcome, "failed");
+  assert.match(report.text, /partial findings/);
+  assert.doesNotMatch(report.text, /private/);
+  assert.equal(report.sessionFile, undefined);
+});
+
 test("incoming assignments cannot delegate, duplicate, or forward later human conversations", async () => {
   const h = await fixture();
   const packet = { kind: "peer", from: token, to: h.state.self, key: "1".repeat(32), job: "12345678", text: mention } as const;

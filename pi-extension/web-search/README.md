@@ -74,7 +74,7 @@ github_issue_search({
 
 ### `fetch_url`
 
-Fetch a result page as readable text. HTML is simplified while preserving links, code whitespace and basic tables; JSON is formatted, and plain-text source files are preserved. Useful header/aside content is retained. Declared binary types (including PDFs and images) are rejected before reading their bodies. Missing content types are allowed, so binary sniffing is not guaranteed. Responses are limited to 1 MB read / 60,000 output characters.
+Fetch a result page as readable text. HTML is simplified while preserving links, code whitespace and basic tables; JSON is compacted, and plain-text source files are preserved. Useful header/aside content is retained. Declared binary types (including PDFs and images) are rejected before reading their bodies. Missing content types are allowed, so binary sniffing is not guaranteed. Each request reads up to 1 MB and returns 12,000 characters of normalized text by default. Set `limit` (1–60,000) to change the page size. Use the returned `nextOffset` as the next zero-based `offset` (Unicode code points). Each page refetches the URL, so changing pages can shift offsets. Pagination cannot bypass the read limit.
 
 ```ts
 fetch_url({ url: "https://react.dev/reference/react/useEffect" });

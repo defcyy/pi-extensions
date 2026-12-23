@@ -67,6 +67,30 @@ test("Serper receives site, recency and count; credentials stay on their own API
   });
 });
 
+test("fetch_url pages normalized text and bounds the title", async () => {
+  await fixture("duckduckgo", async () => {
+    const url = "https://docs.test/";
+    const fetchPage = tools().get("fetch_url");
+    const body = "x".repeat(12_000);
+    globalThis.fetch = async () => {
+      const response = new Response(`<head><title>${"T".repeat(500)}</title></head><p>${body}&amp;end</p>`,
+        { headers: { "content-type": "text/html" } });
+      Object.defineProperty(response, "url", { value: url });
+      return response;
+    };
+    const first = await fetchPage.execute("a", { url });
+    assert.equal(first.details.nextOffset, 12_000);
+    assert.ok(first.content[0].text.includes(body));
+    assert.ok(!first.content[0].text.includes("&end"));
+    assert.ok(!first.content[0].text.includes("T".repeat(201)));
+    assert.match(first.content[0].text, /offset=12000/);
+    const last = await fetchPage.execute("b", { url, offset: first.details.nextOffset, limit: 4 });
+    assert.ok(last.content[0].text.endsWith("&end"));
+    assert.equal(last.details.truncated, false);
+    assert.equal(last.details.nextOffset, undefined);
+  });
+});
+
 test("queued DuckDuckGo calls stop after a challenge", async () => {
   await fixture("duckduckgo", async () => {
     const search = tools().get("web_search");

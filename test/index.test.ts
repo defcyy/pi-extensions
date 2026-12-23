@@ -21,7 +21,9 @@ function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSen
   const sends: { terminal: string; text: string }[] = [];
   const opens: any[] = [];
   const closed: string[] = [];
+  let settledReads = 0;
   const session = {
+    isIdle: () => true,
     sessionManager: { getSessionId: () => "parent-session" },
     hasUI: false, cwd: "/tmp", model: { provider: "syn", id: "model" }, thinkingLevel: "medium",
   };
@@ -39,7 +41,9 @@ function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSen
     if (bin === "herdr-app" && args[1] === "pane.close") { closed.push(JSON.parse(args[2]).pane); return { ok: true }; }
     if (args[0] === "get") {
       const o = opens.find((open) => open.terminal === args[1]);
-      return { address: args[1], argv: o.argv, state: "live", status: { app: "pi", state: "idle" }, turn: sends.some((s) => s.terminal === args[1]) ? 1 : 0 };
+      const settled = sends.some((s) => s.terminal === args[1]);
+      if (settled) settledReads++;
+      return { address: args[1], argv: o.argv, state: "live", status: { app: "pi", state: "idle" }, turn: settled ? 1 : 0 };
     }
     if (args[0] === "send") {
       sends.push({ terminal: args.at(-2)!, text: args.at(-1)! });
@@ -57,6 +61,7 @@ function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSen
   events.get("session_start")?.({}, session);
   return {
     session, events, messages, sends, opens, closed, tools,
+    get settledReads() { return settledReads; },
     dispatch: (name: string, parallelReason = "Check the server") => tools.get("herdr_subagent").execute("1", { name, task: "Review tests", parallelReason }, undefined, undefined, session),
     stop: () => events.get("session_shutdown")?.({}, session),
     input: (text: string, ctx = session) => events.get("input")?.({ text, source: "interactive" }, ctx),
@@ -114,6 +119,23 @@ test("a busy parent batches staggered reports and defers cleanup until submissio
   await until(() => h.closed.length === 2);
   assert.equal(h.messages.length, 1);
   assert.match(h.messages[0].msg.content, /First[\s\S]+Second/);
+});
+
+test("parent compaction without agent_start suspends a settled worker's report deadline", async (t) => {
+  const h = harness();
+  t.after(h.stop);
+  h.session.isIdle = () => false;
+  await h.dispatch("Delayed reply");
+  // Let the supervisor observe a settled worker before advancing past the report window.
+  await until(() => h.settledReads === 1);
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() + 100_000);
+  await until(() => h.settledReads === 2);
+  h.session.isIdle = () => true;
+  h.input(result(h.sends[0], "After compaction"));
+  await until(() => h.messages.length === 1);
+  assert.match(h.messages[0].msg.content, /After compaction/);
+  assert.equal(h.sends.length, 1);
 });
 
 test("definitive assignment rejection fails promptly without closing or resending", async (t) => {

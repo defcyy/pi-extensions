@@ -187,6 +187,13 @@ test("HTML extraction removes non-readable elements and retains readable text", 
 test("fetch helpers validate URL, format JSON, and clip content", () => {
   assert.throws(() => assertHttpUrl("file:///etc/passwd"), /http or https/);
   assert.equal(assertHttpUrl("https://example.com/docs").hostname, "example.com");
-  assert.equal(normalizeFetchedContent("application/json", '{"answer":42}').content, '{\n  "answer": 42\n}');
+  assert.equal(normalizeFetchedContent("application/json", '{ "answer": 42 }').content, '{"answer":42}');
   assert.equal(clipContent("short").truncated, false);
+});
+
+test("fetch pages preserve Unicode and stop at the end of the response", () => {
+  assert.deepEqual(clipContent("a🌍b", 0, 2), { content: "a🌍", truncated: true, nextOffset: 2 });
+  assert.deepEqual(clipContent("a🌍b", 2, 1), { content: "b", truncated: false, nextOffset: undefined });
+  assert.equal(clipContent("a🌍b", 4).content, "");
+  assert.equal(clipContent("x".repeat(70_000), 0, 70_000).content.length, 60_000);
 });

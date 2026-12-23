@@ -1,9 +1,8 @@
 import { existsSync, rmdirSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { Herdr } from "./herdr.ts";
-import { boundedReport, encode, parseInput, type Report } from "./messaging.ts";
+import { assistantReport, boundedReport, encode, parseInput, type Report } from "./messaging.ts";
 import { REPORT_TOOL, readRoute } from "./policy.ts";
 
 export function registerWorker(pi: ExtensionAPI, herdr: Pick<Herdr, "send">, env: NodeJS.ProcessEnv): void {
@@ -37,7 +36,7 @@ export function registerWorker(pi: ExtensionAPI, herdr: Pick<Herdr, "send">, env
     name: REPORT_TOOL, label: "Report to Parent",
     description: "Report a blocker or propose independent work. Normal final answers are forwarded automatically.",
     parameters: Type.Object({
-      status: StringEnum(["blocked", "handover"] as const),
+      status: Type.Enum(["blocked", "handover"], { type: "string" }),
       message: Type.String({ minLength: 1, maxLength: 1_000 }),
     }),
     async execute(_id, params, _signal, _update, ctx) {
@@ -59,16 +58,9 @@ export function registerWorker(pi: ExtensionAPI, herdr: Pick<Herdr, "send">, env
       const entry = branch[i];
       if (entry.id === assignment?.cutoff) break;
       if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-      if (entry.message.stopReason !== "stop" && entry.message.stopReason !== "length") break;
-      const text = entry.message.content.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
-      const sessionFile = ctx.sessionManager.getSessionFile();
-      if (entry.message.stopReason === "length") {
-        return { ...boundedReport("failed", `Output limit reached; incomplete answer.\n${text}`), sessionFile };
-      }
-      if (text.trim()) return boundedReport("completed", text, sessionFile);
-      break; // Do not report intermediate text as the final answer.
+      return assistantReport(entry.message, ctx.sessionManager.getSessionFile());
     }
-    return boundedReport("failed", "No final answer was produced; inspect the worker tab.");
+    return assistantReport(undefined);
   }
 
   pi.on("agent_settled", (event, ctx) => {

@@ -1,3 +1,4 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { clip, MAX_TASK_CHARS, REPORT_BUDGET, terminalAddress, terminalText, type Outcome } from "./policy.ts";
 
 const PREFIX = "pi-herdr-subagent/v1 ";
@@ -46,6 +47,18 @@ export function parseInput(text: string): { sender?: string; packet?: Packet } |
     // Never send invalid protocol input to the model.
   }
   return {};
+}
+
+// Only one-shot workers supply a session path. Never forward reasoning or tool calls.
+export function assistantReport(message: AssistantMessage | undefined, sessionFile?: string): Report {
+  if (message?.stopReason === "stop" || message?.stopReason === "length") {
+    const text = message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n");
+    if (message.stopReason === "length") {
+      return { ...boundedReport("failed", `Output limit reached; incomplete answer.\n${text}`), sessionFile };
+    }
+    if (text.trim()) return boundedReport("completed", text, sessionFile);
+  }
+  return boundedReport("failed", "No final answer; inspect the Pi tab.");
 }
 
 export function boundedReport(outcome: Outcome, text: string, sessionFile?: string): Report {

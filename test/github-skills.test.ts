@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import githubSkills, { findGithubSkillDirs, findGitRoot } from "../pi-extension/github-skills/index.ts";
+import githubSkills, { findGithubSkillDirs } from "../pi-extension/github-skills/index.ts";
 
 function sandbox(): { root: string; cleanup(): void } {
   // realpath: macOS tmpdir is a /var -> /private/var symlink.
@@ -42,7 +42,6 @@ test("a directory outside any git repository still works, with or without skills
   try {
     const plain = join(root, "plain", "nested");
     mkdirSync(plain, { recursive: true });
-    assert.equal(findGitRoot(plain), undefined);
     assert.deepEqual(await discover(plain), {});
 
     const withSkills = skill(join(root, "plain"), "outside-repo");
@@ -79,7 +78,6 @@ test("a worktree or submodule .git file marks the repository root", () => {
     mkdirSync(worktree);
     writeFileSync(join(worktree, ".git"), "gitdir: /elsewhere/.git/worktrees/feat\n");
     const worktreeSkills = skill(worktree, "feature");
-    assert.equal(findGitRoot(join(worktree)), worktree);
     assert.deepEqual(findGithubSkillDirs(worktree), [worktreeSkills]);
   } finally {
     cleanup();
