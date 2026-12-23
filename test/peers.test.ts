@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import type { AutocompleteProvider } from "@earendil-works/pi-tui";
 import { createHerdr } from "../pi-extension/herdr-subagents/herdr.ts";
 import { install } from "../pi-extension/herdr-subagents/index.ts";
 import { withPeers } from "../pi-extension/herdr-subagents/mentions.ts";
@@ -33,7 +34,10 @@ test("explicit model overrides require a unique available model", () => {
 });
 
 async function fixture() {
-  const state = { self: "", token, status: "done", pid: 42, approved: true, sameSpace: true, delivery: "ok", idle: true };
+  const state = { self: "", token, status: "done", pid: 42, approved: true, peerSpace: "local", delivery: "ok", idle: true };
+  let picker: AutocompleteProvider;
+  const peerTab = { id: "two", name: "API Review", terminals: [{ terminal: "t2", pane: "p2", app: "pi" }] };
+  const file = { value: "@review.ts", label: "review.ts", trigger: "@" };
   const events = new Map<string, Function[]>();
   const tools = new Map<string, any>();
   const branch: any[] = [];
@@ -41,16 +45,25 @@ async function fixture() {
   const sends: string[][] = [];
   const messages: string[] = [];
   const ctx = {
-    cwd: "/tmp", hasUI: true, ui: { confirm: async () => state.approved, addAutocompleteProvider() {} },
+    cwd: "/tmp", hasUI: true, ui: {
+      confirm: async () => state.approved,
+      addAutocompleteProvider(wrap: (current: AutocompleteProvider) => AutocompleteProvider) {
+        picker = wrap({ getSuggestions: async () => ({ prefix: "@rev", items: [file] }), applyCompletion: () => { throw Error(); } });
+      },
+    },
     sessionManager: { getSessionId: () => "current", getBranch: () => branch }, isIdle: () => state.idle,
     model: models[0], modelRegistry: { getAvailable: () => models }, thinkingLevel: "medium",
   };
   const herdr = createHerdr(async (bin, args) => {
     if (args[0] === "label") { state.self = args[2].split(":")[1] ?? ""; return {}; }
-    if (bin === "herdr-app" && args[0] === "ls") return { spaces: [{ id: "local", tabs: [
-      { id: "one", terminals: [{ terminal: "t1", pane: "p1", app: "pi" }] },
-      ...(state.sameSpace ? [{ id: "two", name: "API Review", terminals: [{ terminal: "t2", pane: "p2", app: "pi" }] }] : []),
-    ] }] };
+    if (bin === "herdr-app" && args[0] === "ls") return { spaces: [
+      { id: "local", tabs: [
+        { id: "one", terminals: [{ terminal: "t1", pane: "p1", app: "pi" }] },
+        ...(state.peerSpace === "local" ? [peerTab] : []),
+      ] },
+      { id: "other", name: "Other workspace", tabs: state.peerSpace === "other" ? [peerTab] : [] },
+      { id: "remote", machine: "server", tabs: state.peerSpace === "remote" ? [peerTab] : [] },
+    ] };
     if (args[1] === "tab.new") {
       opens.push(JSON.parse(args[2]));
       state.status = "idle";
@@ -83,8 +96,36 @@ async function fixture() {
   const delegate = async (args: any = { target: "t2", task: "review only" }) =>
     (await tools.get("herdr_delegate").execute("1", args, undefined, undefined, ctx)).details;
   const packet = (p: Packet, sender = "t2") => input(`<hc from="${sender}">${encode(p)}</hc>`);
-  return { state, opens, sends, messages, branch, tools, input, fire, prompt, delegate, packet };
+  const complete = () => picker.getSuggestions(["ask @rev"], 0, 8, options);
+  return { state, opens, sends, messages, branch, tools, input, fire, prompt, delegate, packet, complete };
 }
+
+test("@ finds advertised Pi sessions in other local spaces and keeps file suggestions", async () => {
+  const h = await fixture();
+  h.state.peerSpace = "other";
+  const menu = await h.complete();
+  assert.deepEqual(menu?.items.map(i => i.value), [mention, "@review.ts"]);
+  assert.match(menu!.items[0].description!, /Other workspace/);
+  assert.equal(h.sends.length, 0);
+  await h.prompt(`Ask ${mention} to review`);
+  assert.equal((await h.delegate()).status, "sent");
+  const incoming = await h.packet({ kind: "peer", from: token, to: h.state.self, key: "4".repeat(32), job: "87654321", text: "Review" });
+  assert.equal(incoming.action, "transform");
+});
+
+test("@ excludes remote spaces and terminals without a current advertisement", async () => {
+  for (const peer of ["remote", "stale", "unadvertised"]) {
+    const h = await fixture();
+    h.state.peerSpace = peer === "remote" ? "remote" : "other";
+    if (peer === "stale") h.state.pid++;
+    if (peer === "unadvertised") h.state.token = "";
+    const menu = await h.complete();
+    assert.deepEqual(menu?.items.map(i => i.value), ["@review.ts"], peer);
+    await h.prompt(mention);
+    await assert.rejects(h.delegate());
+    assert.equal(h.sends.length, 0);
+  }
+});
 
 test("persistent tabs require confirmation, inherit launch defaults, and have no worker marker or cleanup", async () => {
   const h = await fixture();
@@ -110,7 +151,7 @@ test("persistent tabs require confirmation, inherit launch defaults, and have no
   assert.equal(h.state.self, "");
 });
 
-test("only a current local mention permits sending; reject stale, moved, busy or blocked peers", async () => {
+test("only a current local mention permits sending; reject stale, absent, busy or blocked peers", async () => {
   const h = await fixture();
   await h.prompt(mention, "extension");
   await assert.rejects(h.delegate());
@@ -124,9 +165,9 @@ test("only a current local mention permits sending; reject stale, moved, busy or
   h.state.pid++;
   await assert.rejects(h.delegate());
   h.state.pid--;
-  h.state.sameSpace = false;
+  h.state.peerSpace = "unattached";
   await assert.rejects(h.delegate());
-  h.state.sameSpace = true;
+  h.state.peerSpace = "local";
   h.state.status = "working";
   assert.equal((await h.delegate()).status, "busy");
   h.state.status = "blocked";

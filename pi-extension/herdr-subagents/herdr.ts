@@ -33,6 +33,7 @@ export const runJson: Run = async (bin, args, timeout, signal) => {
 
 interface View {
   space: string;
+  spaceName?: string;
   tab: string;
   name: string | null;
   active: boolean;
@@ -41,7 +42,7 @@ interface View {
 }
 export interface Tab { space: string; tab: string; terminal: string; name: string }
 export interface OwnedTab extends Tab { key: string }
-export interface Peer extends Tab { token: string; state: string; turn: number; sessionName?: string }
+export interface Peer extends Tab { token: string; state: string; turn: number; sessionName?: string; spaceName?: string }
 const PEER_LABEL = "pi.peer.v1";
 export interface Terminal { state: "live" | "finished"; status?: { app: string; state: string }; turn: number }
 
@@ -65,7 +66,7 @@ export function createHerdr(run: Run = runJson) {
 
   async function layout(signal?: AbortSignal): Promise<View[]> {
     return list(record(await app(["ls"], signal)).spaces).flatMap((space) => list(space.tabs).map((tab) => ({
-      space: id(space.id), tab: id(tab.id),
+      space: id(space.id), tab: id(tab.id), spaceName: typeof space.name === "string" ? space.name : undefined,
       machine: typeof space.machine === "string" ? space.machine : null,
       name: typeof tab.name === "string" ? tab.name : null,
       active: tab.active !== false, // Unknown focus is not safe for auto-cleanup.
@@ -110,9 +111,12 @@ export function createHerdr(run: Run = runJson) {
   async function peers(self: string, target?: string, signal?: AbortSignal): Promise<Peer[]> {
     const views = await layout(signal);
     const space = localSpace(views, self);
-    const candidates = views.filter(v => v.space === space && !v.machine).flatMap(v => v.terminals
-      .filter(t => t.app === "pi" && terminalAddress(t.terminal) && t.terminal !== self && (!target || target === t.terminal))
-      .map(t => ({ space, tab: v.tab, terminal: t.terminal, name: v.name || t.name || t.terminal, sessionName: t.name })));
+    const candidates = views.filter(v => !v.machine)
+      .sort((a, b) => Number(b.space === space) - Number(a.space === space))
+      .flatMap(v => v.terminals
+        .filter(t => t.app === "pi" && terminalAddress(t.terminal) && t.terminal !== self && (!target || target === t.terminal))
+        .map(t => ({ space: v.space, spaceName: v.spaceName, tab: v.tab, terminal: t.terminal,
+          name: v.name || t.name || t.terminal, sessionName: t.name })));
     const results = await Promise.all(candidates.map(async (tab): Promise<Peer | undefined> => {
       const info = record(await hc(["get", tab.terminal, "--json"], signal));
       if (info.address !== tab.terminal || info.state !== "live" || typeof info.turn !== "number" || !info.status || !info.labels) return;

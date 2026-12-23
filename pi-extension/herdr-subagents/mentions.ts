@@ -30,8 +30,10 @@ export function withPeers(current: AutocompleteProvider, discover: () => Promise
       const agents = fuzzyFilter(peers, prefix.slice(1), p => `${p.name} ${p.sessionName ?? ""} ${p.terminal}`)
         .slice(0, 8).map(p => {
           const label = peerName(p.sessionName || p.name) || p.terminal;
-          const tab = p.name !== label ? ` · ${peerName(p.name)}` : "";
-          return { label, description: `Pi · ${p.state} · ${p.terminal}${tab}`, value: `@[${label}](pi:${p.terminal}:${p.token})` };
+          const tab = peerName(p.name);
+          const space = peerName(p.spaceName ?? "");
+          const description = ["Pi", p.state, p.terminal, tab !== label ? tab : "", space].filter(Boolean).join(" · ");
+          return { label, description, value: `@[${label}](pi:${p.terminal}:${p.token})` };
         });
       return agents.length ? { prefix, items: [...agents, ...(base?.items ?? [])] } : base;
     },

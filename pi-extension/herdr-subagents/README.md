@@ -13,7 +13,9 @@ Mention existing Pi sessions, open persistent user-managed agents, or run up to 
 
 ## Collaborate with persistent Pi sessions
 
-Load this extension in each interactive Pi session (`/reload` after updating). Type `@` in a normal prompt and select a **Pi** entry alongside file suggestions. Only compatible peers in your local space appear. A selection inserts a readable reference such as `@[API Review](pi:t2c:123456abcdef)`. Select it again after the peer reloads or changes sessions.
+Load this extension in each interactive Pi session (`/reload` after updating). Type `@` and start typing a tab or session name. Live, compatible Pi sessions in any local Herdr App space appear alongside file suggestions. Shell tabs, remote spaces, and saved sessions that aren't running don't appear. If a live Pi tab is missing, make sure the extension is enabled there and run `/reload` in that tab too.
+
+Selecting a **Pi** entry inserts a reference such as `@[API Review](pi:t2c:123456abcdef)`. Select it again after the peer reloads or changes sessions.
 
 - **Delegate part of a prompt:** “Implement pagination here. Ask @API Review to check the tests for missing cases without editing files.” Select the agent from the menu rather than typing its name as plain text.
 - **Create and assign:** “Open a persistent Pi tab called API Review and have it check the pagination tests.”
