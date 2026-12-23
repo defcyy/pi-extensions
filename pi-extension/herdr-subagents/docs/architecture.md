@@ -1,17 +1,27 @@
-# Herdr App worker architecture
+# Herdr App delegation architecture
 
-The extension delegates useful independent work to fresh interactive Pi workers. `herdr-app` owns layout; `hc` owns terminal messaging and lifecycle state. There is no legacy or headless backend, split geometry, session-file scanning, terminal scraping, or secondary result transport.
+The extension delegates to persistent user-managed Pi sessions or fresh one-shot workers. `herdr-app` owns layout; `hc` owns terminal messaging and lifecycle state. There is no legacy or headless backend, split geometry, session-file scanning, terminal scraping, or secondary result transport.
 
 | Module | Responsibility |
 |---|---|
 | `index.ts` | Parent tools, per-session job registry, lifecycle, and batched reports |
 | `herdr.ts` | Bounded argument-array CLI calls, layout validation, and ownership checks |
+| `mentions.ts` | Mixed file/agent completion and session-bound mention parsing |
+| `peers.ts` | Peer advertisement, request authorization, persistent launch and assignment-specific replies |
 | `worker.ts` | Worker-only input, exceptional reporting tool, and Pi final-answer forwarding |
 | `messaging.ts` | Versioned Core message envelope and report clipping |
 | `policy.ts` | Naming, launch arguments, routing, and budgets |
 | `fenced-bin/pi` | Fence-aware launch without an unfenced fallback |
 
-## Dispatch and routing
+## Persistent peers
+
+Interactive non-worker sessions advertise `pi.peer.v1=<pid>:<random session token>` using `hc label`. Look up Pi terminals in the caller’s local App space, then check Core’s live Pi status, foreground PID and label. A tab or session name is only a display hint. Cache candidates for 1.5 seconds for completion, never for sending. The token rotates on session start; it prevents accidental stale routing, not impersonation by processes on the same account.
+
+`herdr_delegate` accepts `{ target, task }` or `{ create: { name, model?, thinking? }, task? }`. Only a matching local interactive prompt grants mention targets. A new tab requires interactive confirmation and inherits launch settings without any worker route, lease, tool restrictions or cleanup. The receiver checks the packet’s destination token, live sender, duplicate key and Pi idleness. Core retains `done` after a turn but only supports `--if idle` or `--if working`; use the idle guard at startup and receiver checks for settled sessions. No assignment retries or forced input. Status checks and sending are not atomic.
+
+An accepted assignment disables further delegation through these tools during the run. Only the matching prompt’s settled answer can be returned, with no transcript or session path. A user takeover, unrelated custom message or session shutdown invalidates forwarding. Reports must match an outstanding sender, job and random reply key; the first matching reply consumes the route. Sender routes expire after 24 hours or session shutdown. Peer reports share the worker batch but have no worker job and cannot invoke cleanup. There is no peer supervision, durable delivery acknowledgment, or automatic recovery after reload.
+
+## Worker dispatch and routing
 
 1. Require a descriptive name, self-contained task, nonblank parallel rationale, active parent model and session. Reserve one of four slots **before** asynchronous launch.
 2. Find the calling `HC_TERMINAL_ID` in `herdr-app ls`. Use that tab’s local space, not the focused space. Create one tab with `focus: false` and launch Pi with a matching `--name`, the parent’s model and thinking level, and the worker marker.

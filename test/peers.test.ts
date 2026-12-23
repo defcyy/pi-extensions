@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { createHerdr } from "../pi-extension/herdr-subagents/herdr.ts";
+import { install } from "../pi-extension/herdr-subagents/index.ts";
+import { withPeers } from "../pi-extension/herdr-subagents/mentions.ts";
+import { encode, parseInput, type Packet } from "../pi-extension/herdr-subagents/messaging.ts";
+import { resolveModel } from "../pi-extension/herdr-subagents/peers.ts";
+
+const token = "123456abc123";
+const mention = `@[API Review](pi:t2:${token})`;
+const options = { signal: new AbortController().signal };
+const peer = { space: "local", tab: "two", name: "API Review", terminal: "t2", state: "done", turn: 2, token };
+
+test("@ offers distinct peers alongside untouched files and falls back on discovery failure", async () => {
+  const file = { value: "@review.ts", label: "review.ts", trigger: "@" };
+  const base = { prefix: "@rev", items: [file] };
+  const current = { getSuggestions: async () => base, applyCompletion: () => { throw Error(); } };
+  const picker = withPeers(current, async () => [peer, { ...peer, terminal: "t3" }]);
+  const menu = await picker.getSuggestions(["ask @rev"], 0, 8, options);
+  assert.deepEqual(menu?.items.map(i => i.value), [mention, mention.replace("t2:", "t3:"), file.value]);
+  assert.equal(menu?.items[2], file);
+  assert.equal(await withPeers(current, async () => { throw Error(); }).getSuggestions(["@rev"], 0, 4, options), base);
+});
+
+const models = ["one", "two"].map(provider => ({ provider, id: "test", name: "Test Model", reasoning: true }));
+test("explicit model overrides require a unique available model", () => {
+  const ctx = { model: models[0], modelRegistry: { getAvailable: () => models } } as any;
+  assert.equal(resolveModel(ctx), models[0]);
+  assert.equal(resolveModel(ctx, "two/test"), models[1]);
+  assert.throws(() => resolveModel(ctx, "Test Model"), /Ambiguous/);
+  assert.throws(() => resolveModel(ctx, "missing"), /unavailable/);
+});
+
+async function fixture() {
+  const state = { self: "", token, status: "done", pid: 42, approved: true, sameSpace: true, delivery: "ok", idle: true };
+  const events = new Map<string, Function[]>();
+  const tools = new Map<string, any>();
+  const branch: any[] = [];
+  const opens: any[] = [];
+  const sends: string[][] = [];
+  const messages: string[] = [];
+  const ctx = {
+    cwd: "/tmp", hasUI: true, ui: { confirm: async () => state.approved, addAutocompleteProvider() {} },
+    sessionManager: { getSessionId: () => "current", getBranch: () => branch }, isIdle: () => state.idle,
+    model: models[0], modelRegistry: { getAvailable: () => models }, thinkingLevel: "medium",
+  };
+  const herdr = createHerdr(async (bin, args) => {
+    if (args[0] === "label") { state.self = args[2].split(":")[1] ?? ""; return {}; }
+    if (bin === "herdr-app" && args[0] === "ls") return { spaces: [{ id: "local", tabs: [
+      { id: "one", terminals: [{ terminal: "t1", pane: "p1", app: "pi" }] },
+      ...(state.sameSpace ? [{ id: "two", name: "API Review", terminals: [{ terminal: "t2", pane: "p2", app: "pi" }] }] : []),
+    ] }] };
+    if (args[1] === "tab.new") {
+      opens.push(JSON.parse(args[2]));
+      state.status = "idle";
+      return { space: "local", tab: "two", terminal: "t2" };
+    }
+    if (args[0] === "get") return { address: args[1], turn: 0, state: "live", foreground: { pid: state.pid },
+      status: { app: "pi", state: state.status }, labels: { "pi.peer.v1": `42:${state.token}` } };
+    if (args[0] === "send") {
+      sends.push(args);
+      if (state.delivery === "timeout") throw new Error("timeout");
+      return { started: state.delivery === "ok" };
+    }
+    throw Error("Unexpected lifecycle operation");
+  });
+  install({ on(name: string, fn: Function) { events.set(name, [...events.get(name) ?? [], fn]); },
+    registerTool(tool: any) { tools.set(tool.name, tool); }, sendMessage(msg: any) { messages.push(msg.content); },
+  } as any, herdr, { HC_TERMINAL_ID: "t1", FENCE_SANDBOX: "1", PI_OFFLINE: "1" });
+  async function fire(name: string, event: any = {}) {
+    for (const fn of events.get(name) ?? []) {
+      const result = await fn(event, ctx);
+      if (result) return result;
+    }
+  }
+  await fire("session_start");
+  const input = (text: string, source = "interactive") => fire("input", { text, source });
+  async function prompt(text: string, source?: string) {
+    await input(text, source);
+    await fire("before_agent_start", { messageType: "user", prompt: text });
+  }
+  const delegate = async (args: any = { target: "t2", task: "review only" }) =>
+    (await tools.get("herdr_delegate").execute("1", args, undefined, undefined, ctx)).details;
+  const packet = (p: Packet, sender = "t2") => input(`<hc from="${sender}">${encode(p)}</hc>`);
+  return { state, opens, sends, messages, branch, tools, input, fire, prompt, delegate, packet };
+}
+
+test("persistent tabs require confirmation, inherit launch defaults, and have no worker marker or cleanup", async () => {
+  const h = await fixture();
+  const create = { name: "API Review" };
+  await h.prompt("Open a tab");
+  h.state.approved = false;
+  await assert.rejects(h.delegate({ create }));
+  assert.equal(h.opens.length, 0);
+  h.state.approved = true;
+  assert.equal((await h.delegate({ create })).status, "created");
+  assert.equal(h.sends.length, 0);
+  const { space, focus, name, folder, argv } = h.opens[0];
+  assert.deepEqual([space, focus, name, folder], ["local", false, create.name, "/tmp"]);
+  assert.equal(argv[argv.indexOf("--name") + 1], name);
+  assert.equal(argv[argv.indexOf("--model") + 1], "one/test");
+  assert.equal(argv[argv.indexOf("--thinking") + 1], "medium");
+  assert.ok(argv.includes("PI_OFFLINE=1") && argv.some((v: string) => v.endsWith("/fenced-bin/pi")));
+  assert.doesNotMatch(argv.join(" "), /PI_HERDR_|--append-system-prompt/);
+  await h.delegate({ create: { ...create, model: "two/test", thinking: "low" }, task: "review" });
+  assert.match(h.opens[1].argv.join(" "), /--model two\/test --thinking low/);
+  assert.ok(h.sends[0].includes("--if"));
+  await h.fire("session_shutdown");
+  assert.equal(h.state.self, "");
+});
+
+test("only a current local mention permits sending; reject stale, moved, busy or blocked peers", async () => {
+  const h = await fixture();
+  await h.prompt(mention, "extension");
+  await assert.rejects(h.delegate());
+  await h.prompt(`<hc from="t3">${mention}</hc>`);
+  await assert.rejects(h.delegate());
+  await h.prompt(mention);
+  await assert.rejects(h.delegate({ target: "t1", task: "self" }));
+  h.state.token = "111111111111";
+  await assert.rejects(h.delegate());
+  h.state.token = token;
+  h.state.pid++;
+  await assert.rejects(h.delegate());
+  h.state.pid--;
+  h.state.sameSpace = false;
+  await assert.rejects(h.delegate());
+  h.state.sameSpace = true;
+  h.state.status = "working";
+  assert.equal((await h.delegate()).status, "busy");
+  h.state.status = "blocked";
+  assert.equal((await h.delegate()).status, "blocked");
+  await h.fire("agent_settled");
+  await assert.rejects(h.delegate());
+  assert.equal(h.sends.length, 0);
+});
+
+test("completed sessions can be reused, only the assignment travels, and replies are accepted once", async () => {
+  const h = await fixture();
+  await h.prompt(`private context; ask ${mention} to review`);
+  assert.equal((await h.delegate()).status, "sent");
+  const sent = h.sends[0];
+  assert.ok(!sent.includes("--force") && !sent.includes("--if"));
+  const packet = parseInput(`<hc from="t1">${sent.at(-1)}</hc>`)!.packet!;
+  assert.equal(packet.text, "review only");
+  const report = { kind: "report", job: packet.job, key: packet.key, outcome: "completed", text: "received" } as const;
+  await h.packet({ ...report, text: "wrong sender" }, "t9");
+  await h.packet(report);
+  await h.packet({ ...report, text: "duplicate" });
+  await h.fire("agent_settled");
+  await delay(350);
+  assert.equal(h.messages.length, 1);
+  assert.match(h.messages[0], /received/);
+  assert.doesNotMatch(h.messages[0], /duplicate|wrong sender/);
+  for (const delivery of ["timeout", "uncertain"]) {
+    h.state.delivery = delivery;
+    await h.prompt(mention);
+    assert.equal((await h.delegate()).status, "unknown");
+    await assert.rejects(h.delegate());
+  }
+  assert.equal(h.sends.length, 3);
+});
+
+test("incoming assignments cannot delegate, duplicate, or forward later human conversations", async () => {
+  const h = await fixture();
+  const packet = { kind: "peer", from: token, to: h.state.self, key: "1".repeat(32), job: "12345678", text: mention } as const;
+  h.state.idle = false;
+  assert.equal((await h.packet(packet)).action, "handled");
+  h.state.idle = true;
+  const { text } = await h.packet(packet);
+  await h.fire("before_agent_start", { messageType: "user", prompt: text });
+  await assert.rejects(h.delegate());
+  await assert.rejects(h.tools.get("herdr_subagent").execute("1", {}, undefined, undefined, {}), /cannot launch/);
+  h.branch.push({ type: "message", message: { role: "user", content: text } },
+    { type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "answer" }] } });
+  await h.fire("agent_settled");
+  await delay(0);
+  assert.equal(h.sends.length, 1);
+  assert.match(h.sends[0].at(-1)!, /answer/);
+  assert.equal((await h.packet(packet)).action, "handled");
+  await h.prompt("private later turn");
+  await h.fire("agent_settled");
+  assert.equal((await h.packet({ ...packet, key: "2".repeat(32) })).action, "transform");
+  await h.input("take over");
+  await h.fire("agent_settled");
+  await delay(0);
+  assert.equal(h.sends.length, 1);
+});

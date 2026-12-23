@@ -4,7 +4,7 @@ This package includes [Herdr Subagents](#herdr-subagents), [Web Search](../web-s
 
 ## Herdr Subagents
 
-Run up to four fresh, one-shot Pi workers in dedicated **background tabs in the parent’s Herdr App space**. Each worker tab and saved Pi session share a short descriptive name, for example `Review API · a3f2e810`.
+Mention existing Pi sessions, open persistent user-managed agents, or run up to four fresh, one-shot Pi workers in dedicated **background tabs in the parent’s Herdr App space**. Each worker tab and saved Pi session share a short descriptive name, for example `Review API · a3f2e810`.
 
 ### Requirements
 
@@ -19,7 +19,21 @@ pi install git:github.com/defcyy/pi-extensions
 pi -e ./pi-extension/herdr-subagents/index.ts
 ```
 
-### Delegate
+### Collaborate with persistent Pi sessions
+
+Load this extension in each interactive Pi session (`/reload` after updating). Type `@` in a normal prompt and select a **Pi** entry alongside file suggestions. Only compatible peers in your local space appear. A selection inserts a readable reference such as `@[API Review](pi:t2c:123456abcdef)`. Select it again after the peer reloads or changes sessions.
+
+- **Delegate part of a prompt:** “Implement pagination here. Ask @API Review to check the tests for missing cases without editing files.” Select the agent from the menu rather than typing its name as plain text.
+- **Create and assign:** “Open a persistent Pi tab called API Review and have it check the pagination tests.”
+- **Create without assigning:** “Open a Pi tab named Design using provider/model with low thinking. I’ll work there later.”
+
+The current model decides what task to send with `herdr_delegate`. A mention alone sends nothing. The extension sends the model's assignment, not an automatic copy of the conversation or attachments. Existing sessions keep their own history, model and tools. A read-only *instruction* is not a tool restriction.
+
+New peers require confirmation and inherit the current working directory, provider/model, thinking level, agent directory, offline and Fence settings. Specify an available model ID or unique name to override the model. Ambiguous models and unsupported thinking levels need clarification. New peers start with fresh context in a named background tab. They **never auto-close**, even if launch readiness or delivery is uncertain, and do not consume worker slots.
+
+Replies arrive automatically for the assigned turn only. A new prompt in the recipient can cancel forwarding. Busy or blocked peers are not queued or interrupted. If delivery is `unknown`, check the tab before sending anything else. Keep Core notes enabled. Only use this with trusted local sessions: peers can act with their own Pi tools and permissions.
+
+### Delegate to a one-shot worker
 
 ```ts
 herdr_subagent({

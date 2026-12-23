@@ -3,7 +3,7 @@ import { clip, MAX_TASK_CHARS, REPORT_BUDGET, terminalAddress, terminalText, typ
 const PREFIX = "pi-herdr-subagent/v1 ";
 export type Report = { outcome: Outcome; text: string; sessionFile?: string };
 export type Packet = { job: string; key: string } & (
-  { kind: "task"; text: string } | ({ kind: "report" } & Report)
+  { kind: "task"; text: string } | { kind: "peer"; from: string; to: string; text: string } | ({ kind: "report" } & Report)
 );
 
 export function encode(packet: Packet): string {
@@ -28,6 +28,11 @@ export function parseInput(text: string): { sender?: string; packet?: Packet } |
     const fields = { job: data.job, key: data.key };
     if (data.kind === "task" && data.text.length <= MAX_TASK_CHARS) {
       return { sender, packet: { ...fields, kind: "task", text: data.text } };
+    }
+    if (data.kind === "peer" && data.text.length <= MAX_TASK_CHARS &&
+        typeof data.from === "string" && /^[a-f0-9]{12}$/.test(data.from) &&
+        typeof data.to === "string" && /^[a-f0-9]{12}$/.test(data.to)) {
+      return { sender, packet: { ...fields, kind: "peer", from: data.from, to: data.to, text: data.text } };
     }
     if (data.kind === "report" && typeof data.outcome === "string" && Object.hasOwn(REPORT_BUDGET, data.outcome)) {
       const outcome: Outcome = data.outcome;

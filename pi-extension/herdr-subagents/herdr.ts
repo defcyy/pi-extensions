@@ -37,9 +37,12 @@ interface View {
   name: string | null;
   active: boolean;
   machine: string | null;
-  terminals: { terminal: string; pane: string }[];
+  terminals: { terminal: string; pane: string; app?: string; name?: string }[];
 }
-export interface OwnedTab { space: string; tab: string; terminal: string; name: string; key: string }
+export interface Tab { space: string; tab: string; terminal: string; name: string }
+export interface OwnedTab extends Tab { key: string }
+export interface Peer extends Tab { token: string; state: string; turn: number; sessionName?: string }
+const PEER_LABEL = "pi.peer.v1";
 export interface Terminal { state: "live" | "finished"; status?: { app: string; state: string }; turn: number }
 
 function record(value: unknown): Record<string, unknown> {
@@ -66,7 +69,8 @@ export function createHerdr(run: Run = runJson) {
       machine: typeof space.machine === "string" ? space.machine : null,
       name: typeof tab.name === "string" ? tab.name : null,
       active: tab.active !== false, // Unknown focus is not safe for auto-cleanup.
-      terminals: list(tab.terminals).map((entry) => ({ terminal: id(entry.terminal), pane: id(entry.pane) })),
+      terminals: list(tab.terminals).map((entry) => ({ terminal: id(entry.terminal), pane: id(entry.pane),
+        app: typeof entry.app === "string" ? entry.app : undefined, name: typeof entry.name === "string" ? entry.name : undefined })),
     })));
   }
 
@@ -91,26 +95,66 @@ export function createHerdr(run: Run = runJson) {
     return view.terminals.find((entry) => entry.terminal === owned.terminal)?.pane;
   }
 
+  function localSpace(views: View[], terminal: string) {
+    const found = views.filter((view) => view.terminals.some((t) => t.terminal === terminal));
+    if (found.length !== 1 || found[0].machine) throw new Error("Pi must be in a local Herdr App tab. Standalone Core and Herdr TUI are not supported.");
+    return found[0].space;
+  }
+
+  async function openTab(space: string, name: string, folder: string, argv: string[], signal?: AbortSignal): Promise<Tab> {
+    const result = record(await command("tab.new", { space, name, folder, argv, focus: false }, signal));
+    if (result.space !== space || !terminalAddress(result.terminal)) throw new Error("Unexpected Herdr tab; leaving it untouched.");
+    return { space, tab: id(result.tab), terminal: result.terminal, name };
+  }
+
+  async function peers(self: string, target?: string, signal?: AbortSignal): Promise<Peer[]> {
+    const views = await layout(signal);
+    const space = localSpace(views, self);
+    const candidates = views.filter(v => v.space === space && !v.machine).flatMap(v => v.terminals
+      .filter(t => t.app === "pi" && terminalAddress(t.terminal) && t.terminal !== self && (!target || target === t.terminal))
+      .map(t => ({ space, tab: v.tab, terminal: t.terminal, name: v.name || t.name || t.terminal, sessionName: t.name })));
+    const results = await Promise.all(candidates.map(async (tab): Promise<Peer | undefined> => {
+      const info = record(await hc(["get", tab.terminal, "--json"], signal));
+      if (info.address !== tab.terminal || info.state !== "live" || typeof info.turn !== "number" || !info.status || !info.labels) return;
+      const status = record(info.status);
+      const label = record(info.labels)[PEER_LABEL];
+      // Core labels survive the program that set them. Require the advertising Pi process too.
+      const match = typeof label === "string" && /^(\d+):([a-f0-9]{12})$/.exec(label);
+      if (!match || !info.foreground || record(info.foreground).pid !== Number(match[1]) ||
+          status.app !== "pi" || typeof status.state !== "string") return;
+      return { ...tab, state: status.state, turn: info.turn, token: match[2] };
+    }).map(p => p.catch(() => undefined)));
+    return results.filter((p): p is Peer => !!p);
+  }
+
   return {
+    peers, openTab,
+    async advertise(self: string, token: string) {
+      await hc(["label", self, `${PEER_LABEL}=${token ? `${process.pid}:${token}` : ""}`, "--json"]);
+    },
     async parentSpace(terminal: string, signal?: AbortSignal) {
-      const found = (await layout(signal)).filter((view) => view.terminals.some((t) => t.terminal === terminal));
-      if (found.length !== 1 || found[0].machine) throw new Error("Pi must be in a local Herdr App tab. Standalone Core and Herdr TUI are not supported.");
-      return found[0].space;
+      return localSpace(await layout(signal), terminal);
     },
     async open(space: string, name: string, folder: string, argv: string[], key: string, signal?: AbortSignal): Promise<OwnedTab> {
-      const result = record(await command("tab.new", { space, name, folder, argv, focus: false }, signal));
-      if (result.space !== space || !terminalAddress(result.terminal)) throw new Error("Unexpected Herdr worker tab; leaving it untouched.");
-      return { space, tab: id(result.tab), terminal: result.terminal, name, key };
+      return { ...await openTab(space, name, folder, argv, signal), key };
     },
     get,
     async wait(owned: OwnedTab, seconds: number, signal: AbortSignal) {
       const result = record(await hc(["wait", owned.terminal, "--json", "--timeout", String(seconds)], signal, (seconds + 5) * 1_000));
       if (result.terminal !== owned.terminal) throw new Error("Herdr wait returned a different terminal.");
     },
-    async send(terminal: string, text: string, signal: AbortSignal, idleOnly = false, canSend = () => true) {
+    async sendPeer(peer: Peer, text: string, signal: AbortSignal) {
+      if (!terminalAddress(peer.terminal) || !["idle", "done"].includes(peer.state)) throw new CoreNothingTyped();
+      // Core keeps settled Pi sessions in `done`, but --if accepts only idle/working.
+      // The receiving hook also enforces session identity and Pi idleness before inference.
+      const guard = peer.state === "idle" ? ["--if", "idle"] : [];
+      const ack = record(await hc(["send", "--json", ...guard, peer.terminal, text], signal, 90_000));
+      return ack.started === true;
+    },
+    async send(terminal: string, text: string, signal: AbortSignal, idleOnly = false, canSend: () => boolean | Promise<boolean> = () => true) {
       if (!terminalAddress(terminal)) throw new Error("Invalid Herdr terminal address.");
       const attempt = async () => {
-        if (!canSend()) return;
+        if (!await canSend()) return;
         if (!idleOnly) {
           const to = record(await hc(["get", terminal, "--json"], signal));
           if (to.address !== terminal || to.state !== "live" || to.status == null || record(to.status).app !== "pi") {
@@ -118,13 +162,13 @@ export function createHerdr(run: Run = runJson) {
           }
         }
         // `started: false` can still mean the input hook received and consumed it.
-        if (canSend()) await hc(["send", "--json", ...(idleOnly ? ["--if", "idle"] : []), terminal, text], signal, 90_000);
+        if (await canSend()) await hc(["send", "--json", ...(idleOnly ? ["--if", "idle"] : []), terminal, text], signal, 90_000);
       };
       try { await attempt(); }
       catch (error) {
         if (idleOnly || !(error instanceof CoreNothingTyped)) throw error;
         // A wait timeout is a progress check, not a failed delivery.
-        while (canSend()) {
+        while (await canSend()) {
           const ready = record(await hc(["wait", terminal, "--json", "--timeout", "45"], signal, 50_000));
           if (ready.terminal !== terminal) throw error;
           if (ready.reason === "timeout" && ready.status === "working") continue;

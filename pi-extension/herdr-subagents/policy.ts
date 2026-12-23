@@ -43,20 +43,29 @@ export function routeMarker(key: string): string {
   return `PI_HERDR_KEY=${key}`;
 }
 
-export function workerArgv(options: {
-  route: Route; name: string; model: string; thinking: string; extension: string; fenced: boolean; tools?: string;
+interface Launch {
+  name: string; model: string; thinking: string; extension: string; fenced: boolean;
   agentDir?: string; offline?: boolean;
-}): string[] {
-  const { route } = options;
+}
+
+export function peerArgv(options: Launch): string[] {
   const launcher = options.fenced ? fileURLToPath(new URL("./fenced-bin/pi", import.meta.url)) : "pi";
   const args = [
-    "/usr/bin/env", "PI_HERDR_SUBAGENT=1", `PI_HERDR_PARENT=${route.parent}`,
-    `PI_HERDR_JOB_ID=${route.job}`, routeMarker(route.key), `PI_HERDR_LEASE=${route.lease}`,
+    "/usr/bin/env",
     ...(options.agentDir ? [`PI_CODING_AGENT_DIR=${options.agentDir}`] : []),
     ...(options.offline ? ["PI_OFFLINE=1"] : []),
     launcher, "--name", options.name, "--model", options.model, "--thinking", options.thinking,
     "--extension", options.extension,
-    "--append-system-prompt",
+  ];
+  return args;
+}
+
+export function workerArgv(options: Launch & { route: Route; tools?: string }): string[] {
+  const { route } = options;
+  const [env, ...launch] = peerArgv(options);
+  const args = [env, "PI_HERDR_SUBAGENT=1", `PI_HERDR_PARENT=${route.parent}`,
+    `PI_HERDR_JOB_ID=${route.job}`, routeMarker(route.key), `PI_HERDR_LEASE=${route.lease}`,
+    ...launch, "--append-system-prompt",
     `You are a one-shot worker. Do not delegate. Return concise findings, changes, checks and blockers. Use ${REPORT_TOOL} only to report a blocker or propose independent work to the parent.`,
   ];
   if (options.tools) {
