@@ -14,20 +14,21 @@ async function until(condition: () => boolean) {
   }
 }
 
-function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSend?: boolean; rejected?: boolean; retained?: boolean } = {}) {
+function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSend?: boolean; slowSendMs?: number; rejected?: boolean; retained?: boolean } = {}) {
   const tools = new Map<string, any>();
   const events = new Map<string, (...args: any[]) => any>();
   const messages: any[] = [];
   const sends: { terminal: string; text: string }[] = [];
   const opens: any[] = [];
   const closed: string[] = [];
+  const states = new Map<string, string>();
   let settledReads = 0;
   const session = {
     isIdle: () => true,
     sessionManager: { getSessionId: () => "parent-session" },
-    hasUI: false, cwd: "/tmp", model: { provider: "syn", id: "model" }, thinkingLevel: "medium",
+    hasUI: false, cwd: "/tmp", model: { provider: "syn", id: "model", reasoning: true }, thinkingLevel: "medium",
   };
-  const herdr = createHerdr(async (bin, args) => {
+  const herdr = createHerdr(async (bin, args, _timeout, signal) => {
     if (bin === "herdr-app" && args[0] === "ls") return { spaces: [{ id: "owner", machine: null, tabs: [
       { id: "my-tab", name: "My tab", active: true, terminals: [{ terminal: "t2c", pane: "parent-pane" }] },
       ...opens.map((o) => ({ id: o.tab, name: o.name, active: opts.retained ?? false, terminals: [{ terminal: o.terminal, pane: `p-${o.terminal}` }] })),
@@ -43,10 +44,11 @@ function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSen
       const o = opens.find((open) => open.terminal === args[1]);
       const settled = sends.some((s) => s.terminal === args[1]);
       if (settled) settledReads++;
-      return { address: args[1], argv: o.argv, state: "live", status: { app: "pi", state: "idle" }, turn: settled ? 1 : 0 };
+      return { address: args[1], argv: o.argv, state: "live", status: { app: "pi", state: states.get(args[1]) ?? "idle" }, turn: settled ? 1 : 0 };
     }
     if (args[0] === "send") {
       sends.push({ terminal: args.at(-2)!, text: args.at(-1)! });
+      if (opts.slowSendMs) await delay(opts.slowSendMs, undefined, { signal });
       if (opts.rejected) throw new CoreNothingTyped();
       if (opts.failSend) throw new Error("ambiguous send timeout");
       return { started: false };
@@ -60,9 +62,10 @@ function harness(opts: { env?: NodeJS.ProcessEnv; gated?: Promise<void>; failSen
   } as any, herdr, opts.env ?? { HC_TERMINAL_ID: "t2c" });
   events.get("session_start")?.({}, session);
   return {
-    session, events, messages, sends, opens, closed, tools,
+    session, events, messages, sends, opens, closed, states, tools,
     get settledReads() { return settledReads; },
-    dispatch: (name: string, parallelReason = "Check the server") => tools.get("herdr_subagent").execute("1", { name, task: "Review tests", parallelReason }, undefined, undefined, session),
+    dispatch: (name: string, parallelReason = "Check the server", extra: Record<string, unknown> = {}) =>
+      tools.get("herdr_subagent").execute("1", { name, task: "Review tests", parallelReason, ...extra }, undefined, undefined, session),
     stop: () => events.get("session_shutdown")?.({}, session),
     input: (text: string, ctx = session) => events.get("input")?.({ text, source: "interactive" }, ctx),
   };
@@ -165,4 +168,52 @@ test("pending launches reserve capacity; shutdown consumes stale input and revok
   await delay(330);
   assert.equal(h.messages.length, 0);
   assert.deepEqual(h.closed, []);
+});
+
+test("report arriving during a slow hc send is delivered promptly without waiting for send timeout", async (t) => {
+  const h = harness({ slowSendMs: 5_000, failSend: true });
+  t.after(h.stop);
+  await h.dispatch("Fast worker");
+  await until(() => h.sends.length === 1);
+  const start = Date.now();
+  h.input(result(h.sends[0], "Quick answer"));
+  await until(() => h.messages.length === 1);
+  assert.ok(Date.now() - start < 3_500, "Report should not wait on the 5 s hc send");
+  assert.match(h.messages[0].msg.content, /Quick answer/);
+});
+
+test("blocked flush while parent is busy does not prematurely close completed workers before agent_settled", async (t) => {
+  const h = harness();
+  t.after(h.stop);
+  h.events.get("agent_start")!();
+  await h.dispatch("Alpha");
+  await h.dispatch("Beta");
+  await until(() => h.sends.length === 2);
+  h.input(result(h.sends[0], "Alpha done"));
+  await delay(2_000); // Past the 1.2 s batching window.
+  assert.equal(h.messages.length, 0);
+  assert.deepEqual(h.closed, []);
+
+  h.states.set("t11", "blocked");
+  await until(() => h.messages.length === 1);
+  assert.match(h.messages[0].msg.content, /Beta[\s\S]+blocked/);
+  assert.doesNotMatch(h.messages[0].msg.content, /Alpha done/);
+  assert.deepEqual(h.closed, []);
+
+  h.events.get("agent_settled")!();
+  await until(() => h.messages.length === 2 && h.closed.length === 1);
+  assert.match(h.messages[1].msg.content, /Alpha done/);
+  assert.deepEqual(h.closed, ["p-t10"]);
+});
+
+test("herdr_subagent validates thinking, task control chars, and explicit cwd up front while accepting CRLF", async (t) => {
+  const h = harness();
+  t.after(h.stop);
+  await assert.rejects(h.dispatch("Bad thinking", "Work", { thinking: "max" }), /Unsupported thinking level/);
+  await assert.rejects(h.dispatch("Bad task", "Work", { task: "Check \u001b[31mred\u001b[0m" }), /valid task/);
+  await assert.rejects(h.dispatch("Bad cwd", "Work", { cwd: "definitely-nonexistent-subdir-xyz" }), /Working directory does not exist/);
+  await h.dispatch("CRLF task", "Work", { task: "Line 1\r\nLine 2" });
+  await until(() => h.sends.length === 1);
+  const pkt = parseInput(`<hc from="t2c">${h.sends[0].text}</hc>`)!.packet!;
+  assert.equal(pkt.text, "Line 1\nLine 2");
 });

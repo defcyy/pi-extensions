@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import { CoreNothingTyped, type Herdr, type Peer, type Tab } from "./herdr.ts";
+import { CoreNothingTyped, SETTLED_STATES, type Herdr, type Peer, type Tab } from "./herdr.ts";
 import { mentions, peerName, withPeers } from "./mentions.ts";
 import { assistantReport, boundedReport, encode, type Packet, type Report } from "./messaging.ts";
-import { MAX_TASK_CHARS, peerArgv, terminalAddress, terminalText } from "./policy.ts";
+import { MAX_TASK_CHARS, normalizeTask, peerArgv, terminalAddress } from "./policy.ts";
 
 const Delegate = Type.Object({
   target: Type.Optional(Type.String({ description: "Terminal ID from a current @[name](pi:tID:token) mention" })),
@@ -72,7 +72,11 @@ export function registerPeers(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.Proces
     try {
       await herdr.parentSpace(self, lifetime.signal);
       await herdr.advertise(self, token);
-    } catch { token = ""; return; }
+    } catch {
+      token = "";
+      if (!lifetime.signal.aborted) ctx.ui.notify?.("Peer delegation unavailable; run /reload to retry.", "warning");
+      return;
+    }
     ctx.ui.addAutocompleteProvider(current => withPeers(current, () => herdr.peers(self, undefined, AbortSignal.timeout(800))));
   });
   pi.on("session_shutdown", async () => {
@@ -156,8 +160,8 @@ export function registerPeers(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.Proces
       };
       check();
       const { target, create } = params;
-      const task = params.task?.trim();
-      if ((target !== undefined) === !!create || (params.task !== undefined && (!task || task.length > MAX_TASK_CHARS || task !== terminalText(task)))) {
+      const task = params.task === undefined ? undefined : normalizeTask(params.task);
+      if ((target !== undefined) === !!create || (params.task !== undefined && !task)) {
         throw new Error("Choose exactly one target or create, and provide valid task text.");
       }
       let peer: Peer;
@@ -172,8 +176,13 @@ export function registerPeers(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.Proces
         const space = await herdr.parentSpace(self, signal);
         check();
         const argv = peerArgv({ name, model: modelId, thinking, fenced: env.FENCE_SANDBOX === "1",
-          offline: env.PI_OFFLINE === "1", agentDir: resolve(ctx.cwd, getAgentDir()), extension: fileURLToPath(new URL("./index.ts", import.meta.url)) });
+          offline: env.PI_OFFLINE === "1", agentDir: resolve(ctx.cwd, getAgentDir()),
+          extension: fileURLToPath(new URL("./index.ts", import.meta.url)) });
         const tab = await herdr.openTab(space, name, ctx.cwd, argv, signal);
+        if (!task) {
+          const details = { agent: peerName(tab.name), target: tab.terminal, created: true, status: "created" };
+          return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
+        }
         peer = await ready(tab, signal);
       } else {
         if (!task || !terminalAddress(target) || target === self || !grant.targets.has(target)) throw new Error("Mention an existing peer and specify its assignment.");
@@ -187,8 +196,7 @@ export function registerPeers(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.Proces
         const details = { agent: peerName(peer.name), target: peer.terminal, created: !!create, status, ...(task ? { id: job } : {}) };
         return { content: [{ type: "text" as const, text: JSON.stringify(details) }], details };
       };
-      if (!task) return result("created");
-      if (peer.state !== "idle" && peer.state !== "done") return result(peer.state === "blocked" ? "blocked" : "busy");
+      if (!SETTLED_STATES.has(peer.state)) return result(peer.state === "blocked" ? "blocked" : "busy");
       for (const [id, entry] of outgoing) if (entry.expires < Date.now()) outgoing.delete(id);
       const key = randomBytes(16).toString("hex");
       outgoing.set(job, { peer, key, expires: Date.now() + 86_400_000 });

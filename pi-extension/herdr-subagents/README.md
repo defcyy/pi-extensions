@@ -6,10 +6,10 @@ Mention existing Pi sessions, open persistent user-managed agents, or run up to 
 
 ## Requirements
 
-- [Herdr App](https://herdr.dev) and its `herdr-app` and `hc` CLIs on `PATH`. Use versions with `tab.new` background launch, Core sender tags, and Pi OSC 7501 status support. Tested with Herdr App 0.1.21, Core 0.1.23, and Pi 1.11.0.
+- [Herdr App](https://herdr.dev) and its `herdr-app` and `hc` CLIs on `PATH`. Use versions with `tab.new` background launch, Core sender tags, and Pi OSC 7501 status support. Tested with Herdr App 0.1.21, Core 0.1.23, and Pi 1.11.0–1.12.0.
 - Run the parent Pi **inside a local Herdr App tab**. Legacy Herdr TUI, standalone Core, and remote spaces are not supported.
 - Leave Herdr Core `notes` enabled (the default). Core’s `<hc from="…">` envelope is required to attribute reports. No `hc --force` is used.
-- Pi must be available to the app’s terminal launcher. If the parent is under Fence, workers use the bundled Fence-aware launcher; there is no unfenced fallback.
+- Pi must be available to the app’s terminal launcher. On macOS/Linux, if the parent is under Fence, workers use the bundled Fence-aware launcher (`fenced-bin/pi`); there is no unfenced fallback. On Windows, child Pi tabs launch via Node’s in-process wrapper (`launch.mjs`) and Fence sandboxing is not supported (fenced launches fail closed).
 
 ## Collaborate with persistent Pi sessions
 

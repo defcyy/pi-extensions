@@ -61,11 +61,13 @@ export function assistantReport(message: AssistantMessage | undefined, sessionFi
   return boundedReport("failed", "No final answer; inspect the Pi tab.");
 }
 
+// A handover always links its session so the parent can pick up the full context.
 export function boundedReport(outcome: Outcome, text: string, sessionFile?: string): Report {
   const clean = terminalText(text).trim();
+  const link = sessionFile && (outcome === "handover" || clean.length > REPORT_BUDGET[outcome]);
   return {
     outcome,
     text: clip(clean, REPORT_BUDGET[outcome]),
-    sessionFile: clean.length > REPORT_BUDGET[outcome] && sessionFile ? clip(sessionFile, 512) : undefined,
+    sessionFile: link ? clip(terminalText(sessionFile).replace(/\n/g, " "), 512) : undefined,
   };
 }

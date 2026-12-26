@@ -23,7 +23,11 @@ export function withPeers(current: AutocompleteProvider, discover: () => Promise
       const prefix = lines[line]?.slice(0, col).match(/(?:^|\s)(@[^\s@/"\[]*)$/)?.[1];
       if (!prefix) return files;
       if (!cache || cache.until <= Date.now()) {
-        cache = { until: Date.now() + 1500, peers: discover().catch(() => []) };
+        const pending = discover().catch(() => {
+          if (cache?.peers === pending) cache = undefined;
+          return [];
+        });
+        cache = { until: Date.now() + 1500, peers: pending };
       }
       const [base, peers] = await Promise.all([files, cache.peers]);
       if (options.signal.aborted || (base && base.prefix !== prefix)) return base;

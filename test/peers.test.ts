@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AutocompleteProvider } from "@earendil-works/pi-tui";
-import { createHerdr } from "../pi-extension/herdr-subagents/herdr.ts";
+import { CoreNothingTyped, createHerdr } from "../pi-extension/herdr-subagents/herdr.ts";
 import { install } from "../pi-extension/herdr-subagents/index.ts";
 import { withPeers } from "../pi-extension/herdr-subagents/mentions.ts";
 import { encode, parseInput, type Packet } from "../pi-extension/herdr-subagents/messaging.ts";
@@ -22,6 +22,17 @@ test("@ offers distinct peers alongside untouched files and falls back on discov
   assert.deepEqual(menu?.items.map(i => i.value), [mention, mention.replace("t2:", "t3:"), file.value]);
   assert.equal(menu?.items[2], file);
   assert.equal(await withPeers(current, async () => { throw Error(); }).getSuggestions(["@rev"], 0, 4, options), base);
+
+  // Failed discovery must not be cached as an empty list for 1.5s.
+  let attempts = 0;
+  const recovering = withPeers(current, async () => {
+    if (++attempts === 1) throw Error("timeout");
+    return [peer];
+  });
+  assert.equal(await recovering.getSuggestions(["@rev"], 0, 4, options), base);
+  const recovered = await recovering.getSuggestions(["@rev"], 0, 4, options);
+  assert.equal(attempts, 2);
+  assert.deepEqual(recovered?.items.map(i => i.value), [mention, file.value]);
 });
 
 const models = ["one", "two"].map(provider => ({ provider, id: "test", name: "Test Model", reasoning: true }));
@@ -34,7 +45,7 @@ test("explicit model overrides require a unique available model", () => {
 });
 
 async function fixture() {
-  const state = { self: "", token, status: "done", pid: 42, approved: true, peerSpace: "local", delivery: "ok", idle: true };
+  const state = { self: "", token, status: "done", pid: 42, approved: true, peerSpace: "local", delivery: "ok", idle: true, turn: 0, failStart: false };
   let picker: AutocompleteProvider;
   const peerTab = { id: "two", name: "API Review", terminals: [{ terminal: "t2", pane: "p2", app: "pi" }] };
   const file = { value: "@review.ts", label: "review.ts", trigger: "@" };
@@ -44,9 +55,11 @@ async function fixture() {
   const opens: any[] = [];
   const sends: string[][] = [];
   const messages: string[] = [];
+  const notifications: [string, string][] = [];
   const ctx = {
     cwd: "/tmp", hasUI: true, ui: {
       confirm: async () => state.approved,
+      notify(msg: string, level: string) { notifications.push([msg, level]); },
       addAutocompleteProvider(wrap: (current: AutocompleteProvider) => AutocompleteProvider) {
         picker = wrap({ getSuggestions: async () => ({ prefix: "@rev", items: [file] }), applyCompletion: () => { throw Error(); } });
       },
@@ -55,7 +68,11 @@ async function fixture() {
     model: models[0], modelRegistry: { getAvailable: () => models }, thinkingLevel: "medium",
   };
   const herdr = createHerdr(async (bin, args) => {
-    if (args[0] === "label") { state.self = args[2].split(":")[1] ?? ""; return {}; }
+    if (args[0] === "label") {
+      if (state.failStart) throw Error("label failed");
+      state.self = args[2].split(":")[1] ?? "";
+      return {};
+    }
     if (bin === "herdr-app" && args[0] === "ls") return { spaces: [
       { id: "local", tabs: [
         { id: "one", terminals: [{ terminal: "t1", pane: "p1", app: "pi" }] },
@@ -69,18 +86,20 @@ async function fixture() {
       state.status = "idle";
       return { space: "local", tab: "two", terminal: "t2" };
     }
-    if (args[0] === "get") return { address: args[1], turn: 0, state: "live", foreground: { pid: state.pid },
+    if (args[0] === "get") return { address: args[1], turn: state.turn, state: "live", foreground: { pid: state.pid },
       status: { app: "pi", state: state.status }, labels: { "pi.peer.v1": `42:${state.token}` } };
     if (args[0] === "send") {
       sends.push(args);
+      if (state.delivery === "not_sent") throw new CoreNothingTyped("status_mismatch", false);
       if (state.delivery === "timeout") throw new Error("timeout");
       return { started: state.delivery === "ok" };
     }
     throw Error("Unexpected lifecycle operation");
   });
+  const env: NodeJS.ProcessEnv = { HC_TERMINAL_ID: "t1", PI_OFFLINE: "1", ...(process.platform === "win32" ? {} : { FENCE_SANDBOX: "1" }) };
   install({ on(name: string, fn: Function) { events.set(name, [...events.get(name) ?? [], fn]); },
     registerTool(tool: any) { tools.set(tool.name, tool); }, sendMessage(msg: any) { messages.push(msg.content); },
-  } as any, herdr, { HC_TERMINAL_ID: "t1", FENCE_SANDBOX: "1", PI_OFFLINE: "1" });
+  } as any, herdr, env);
   async function fire(name: string, event: any = {}) {
     for (const fn of events.get(name) ?? []) {
       const result = await fn(event, ctx);
@@ -97,7 +116,7 @@ async function fixture() {
     (await tools.get("herdr_delegate").execute("1", args, undefined, undefined, ctx)).details;
   const packet = (p: Packet, sender = "t2") => input(`<hc from="${sender}">${encode(p)}</hc>`);
   const complete = () => picker.getSuggestions(["ask @rev"], 0, 8, options);
-  return { state, opens, sends, messages, branch, tools, input, fire, prompt, delegate, packet, complete };
+  return { state, opens, sends, messages, notifications, branch, tools, input, fire, prompt, delegate, packet, complete };
 }
 
 test("@ finds advertised Pi sessions in other local spaces and keeps file suggestions", async () => {
@@ -142,7 +161,8 @@ test("persistent tabs require confirmation, inherit launch defaults, and have no
   assert.equal(argv[argv.indexOf("--name") + 1], name);
   assert.equal(argv[argv.indexOf("--model") + 1], "one/test");
   assert.equal(argv[argv.indexOf("--thinking") + 1], "medium");
-  assert.ok(argv.includes("PI_OFFLINE=1") && argv.some((v: string) => v.endsWith("/fenced-bin/pi")));
+  const expectedLauncher = process.platform === "win32" ? /[\\/]launch\.mjs$/ : /[\\/]fenced-bin[\\/]pi$/;
+  assert.ok(argv.includes("PI_OFFLINE=1") && argv.some((v: string) => expectedLauncher.test(v)));
   assert.doesNotMatch(argv.join(" "), /PI_HERDR_|--append-system-prompt/);
   await h.delegate({ create: { ...create, model: "two/test", thinking: "low" }, task: "review" });
   assert.match(h.opens[1].argv.join(" "), /--model two\/test --thinking low/);
@@ -245,4 +265,31 @@ test("incoming assignments cannot delegate, duplicate, or forward later human co
   await h.fire("agent_settled");
   await delay(0);
   assert.equal(h.sends.length, 1);
+});
+
+test("idle create skips ready wait, settled error peers accept tasks, CRLF is normalized, status_mismatch reports not sent, and startup failure notifies", async () => {
+  const h = await fixture();
+  // Create without task succeeds even if user immediately takes over the new tab (turn > 0).
+  h.state.turn = 1;
+  await h.prompt("Open Design tab");
+  assert.equal((await h.delegate({ create: { name: "Design" } })).status, "created");
+  assert.equal(h.sends.length, 0);
+
+  // Settled error peer is accepted (not falsely reported as busy) and CRLF task text is normalized.
+  h.state.status = "error";
+  await h.prompt(`Ask ${mention}`);
+  assert.equal((await h.delegate({ target: "t2", task: "Line 1\r\nLine 2" })).status, "sent");
+  const sentPkt = parseInput(`<hc from="t1">${h.sends[0].at(-1)}</hc>`)!.packet!;
+  assert.equal(sentPkt.text, "Line 1\nLine 2");
+
+  // Definitive status_mismatch returns not sent rather than unknown.
+  h.state.status = "idle";
+  h.state.delivery = "not_sent";
+  await h.prompt(`Ask ${mention}`);
+  assert.equal((await h.delegate({ target: "t2", task: "Try idle" })).status, "not sent");
+
+  // Startup advertisement failure warns the user instead of failing silently.
+  h.state.failStart = true;
+  await h.fire("session_start");
+  assert.ok(h.notifications.some(([msg, level]) => level === "warning" && /Peer delegation unavailable/.test(msg)));
 });

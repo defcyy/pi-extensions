@@ -1,14 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
+import { existsSync, mkdtempSync, rmdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { CoreNothingTyped, createHerdr, type Herdr, type OwnedTab } from "./herdr.ts";
 import { boundedReport, encode, parseInput, type Report } from "./messaging.ts";
-import { displayName, MAX_CONCURRENT_JOBS, MAX_TASK_CHARS, terminalAddress, workerArgv, type Route } from "./policy.ts";
+import { displayName, MAX_CONCURRENT_JOBS, MAX_TASK_CHARS, normalizeTask, terminalAddress, workerArgv, type Route } from "./policy.ts";
 import { registerWorker } from "./worker.ts";
 import { registerPeers } from "./peers.ts";
 
@@ -32,7 +33,6 @@ interface Job {
   controller: AbortController;
   owned?: OwnedTab;
   submitted: boolean;
-  report?: Report;
   closing?: Promise<boolean>;
 }
 
@@ -65,8 +65,13 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
   function flush() {
     timer = undefined;
     if (!pending.length || !ctx || lifetime.signal.aborted) return;
-    if (busy && !pending.some(({ report }) => report.outcome === "blocked")) return;
-    const batch = pending.splice(0);
+    // While busy, only blockers jump the queue; other reports wait for agent_settled
+    // so completed tabs are not closed before the parent has seen them.
+    const batch: typeof pending = [];
+    const later: typeof pending = [];
+    for (const item of pending) (!busy || item.report.outcome === "blocked" ? batch : later).push(item);
+    if (!batch.length) return;
+    pending.splice(0, pending.length, ...later);
     const results = batch.map(({ name, report }) =>
       `${name} — ${report.outcome}\n${report.text}${report.sessionFile ? `\nFull answer: ${report.sessionFile}` : ""}`
     ).join("\n\n");
@@ -124,11 +129,6 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
         const state = info.status?.state;
         signal.throwIfAborted();
         if (!existsSync(job.route.lease)) throw new Error("Worker no longer managed; leaving its tab open.");
-        if (job.report) {
-          finish(job, job.report.outcome);
-          queue(job, job.report);
-          return;
-        }
         if (info.state === "finished") throw new Error("Worker exited without a report. Inspect its named Pi session.");
         if (state !== "blocked" && job.state === "blocked") {
           job.state = job.submitted ? "working" : "starting";
@@ -170,10 +170,10 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
         }
       }
     } catch (error) {
-      // A received report remains authoritative if the terminal disappears during cleanup.
+      // Reports end supervision from the input hook, which aborts this signal first.
       if (job.closing) await job.closing.catch(() => false);
       if (!signal.aborted) {
-        const report = job.report ?? boundedReport("failed", error instanceof Error ? error.message : "Worker supervision failed.");
+        const report = boundedReport("failed", error instanceof Error ? error.message : "Worker supervision failed.");
         finish(job, existsSync(job.route.lease) ? report.outcome : "detached");
         queue(job, report);
       }
@@ -210,8 +210,9 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
     if (packet?.kind === "report") {
       peers.receive(input.sender, packet);
       const job = active.get(packet.job);
-      if (job?.submitted && !job.report && job.owned && input.sender === job.owned.terminal && packet.key === job.route.key) {
-        job.report = packet;
+      if (job?.submitted && job.owned && input.sender === job.owned.terminal && packet.key === job.route.key) {
+        finish(job, packet.outcome); // Leaves `active`, so a duplicate report is ignored.
+        queue(job, packet);
       }
     }
     return { action: "handled" };
@@ -226,9 +227,19 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
       if (peers.assigned()) throw new Error("Peer assignments cannot launch workers.");
       if (context.sessionManager.getSessionId() !== sessionId || lifetime.signal.aborted) throw new Error("Parent session is not active.");
       if (active.size >= MAX_CONCURRENT_JOBS) throw new Error(`At most ${MAX_CONCURRENT_JOBS} workers may be active or starting.`);
-      if (!params.task.trim() || params.task.length > MAX_TASK_CHARS || !params.parallelReason.trim() ||
-          (params.cwd !== undefined && !params.cwd.trim())) throw new Error("Provide a task, an independent parallelReason, and a nonblank cwd if specified.");
+      const task = normalizeTask(params.task);
+      if (!task || !params.parallelReason.trim() ||
+          (params.cwd !== undefined && !params.cwd.trim())) throw new Error("Provide a valid task, an independent parallelReason, and a nonblank cwd if specified.");
       if (!context.model) throw new Error("Select a parent model before delegating.");
+      if (params.thinking !== undefined && !getSupportedThinkingLevels(context.model).includes(params.thinking)) {
+        throw new Error(`Unsupported thinking level ${params.thinking} for ${context.model.provider}/${context.model.id}.`);
+      }
+      const cwd = resolve(context.cwd, params.cwd ?? ".");
+      if (params.cwd !== undefined) {
+        let isDir = false;
+        try { isDir = statSync(cwd).isDirectory(); } catch { isDir = false; }
+        if (!isDir) throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
+      }
       let id: string;
       do { id = randomBytes(4).toString("hex"); } while (active.has(id) || recent.has(id));
       const name = displayName(params.name, id);
@@ -243,9 +254,9 @@ export function install(pi: ExtensionAPI, herdr: Herdr, env: NodeJS.ProcessEnv):
           fenced: env.FENCE_SANDBOX === "1", tools: params.tools,
           agentDir: resolve(context.cwd, getAgentDir()), offline: env.PI_OFFLINE === "1" });
         const space = await herdr.parentSpace(parent, launchSignal);
-        job.owned = await herdr.open(space, name, resolve(context.cwd, params.cwd ?? "."), argv, route.key, launchSignal);
+        job.owned = await herdr.open(space, name, cwd, argv, route.key, launchSignal);
         launchSignal.throwIfAborted();
-        void supervise(job, params.task);
+        void supervise(job, task);
         return { content: [{ type: "text", text: `Started ${name} (${id}); report will arrive automatically.` }], details: { id, name } };
       } catch (error) {
         if (active.get(id) === job) finish(job, "failed");

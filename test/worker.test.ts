@@ -97,7 +97,10 @@ test("handover is just a bounded report, and revoking a lease stops a later work
   h.settle();
   await setImmediate();
   assert.equal(h.sends.length, 1);
-  assert.match(h.sends[0].text, /"outcome":"handover"/);
+  const handover = parseInput(`<hc from="t2e">${h.sends[0].text}</hc>`)?.packet;
+  assert.ok(handover?.kind === "report");
+  assert.equal(handover.outcome, "handover");
+  assert.equal(handover.sessionFile, "/sessions/Review API.jsonl");
   stale.input();
   stale.cleanup();
   stale.settle();

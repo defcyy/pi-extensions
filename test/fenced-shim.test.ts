@@ -60,7 +60,7 @@ async function runShim(
   });
 }
 
-test("Pi shim enters Fence and preserves arguments and Herdr identity", async () => {
+test("Pi shim enters Fence and preserves arguments and Herdr identity", { skip: process.platform === "win32" }, async () => {
   await access(shimPath, constants.X_OK);
   const fake = await makeFakeCommands();
   try {
@@ -74,7 +74,7 @@ test("Pi shim enters Fence and preserves arguments and Herdr identity", async ()
   }
 });
 
-test("Pi shim does not nest Fence when already sandboxed", async () => {
+test("Pi shim does not nest Fence when already sandboxed", { skip: process.platform === "win32" }, async () => {
   await access(shimPath, constants.X_OK);
   const fake = await makeFakeCommands();
   try {

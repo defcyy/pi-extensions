@@ -43,7 +43,7 @@ export function registerWorker(pi: ExtensionAPI, herdr: Pick<Herdr, "send">, env
       if (!managed() || assignment?.session !== ctx.sessionManager.getSessionId() || attempted || proposal) {
         throw new Error("No active worker assignment can accept a report.");
       }
-      const report = boundedReport(params.status, params.message);
+      const report = boundedReport(params.status, params.message, ctx.sessionManager.getSessionFile());
       if (!report.text) throw new Error("Report cannot be blank.");
       proposal = report;
       return { content: [{ type: "text", text: "Report recorded. End the turn." }], details: {} };
